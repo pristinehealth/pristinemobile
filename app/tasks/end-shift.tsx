@@ -1,10 +1,17 @@
-import { View, Text, ScrollView, TextInput, TouchableOpacity, ActivityIndicator, Alert, KeyboardAvoidingView, Platform, Modal, Image } from "react-native";
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { useLocalSearchParams, useRouter, Stack } from "expo-router";
+import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
 import { fetchWithAuth } from "../../lib/api";
+import { stopGuardAt, timesheetStartUnix, useStopGuard } from "../../lib/stopGuard";
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import SignatureScreen from "react-native-signature-canvas";
+import AppText from "../../components/AppText";
+import Button from "../../components/Button";
+import Card from "../../components/Card";
+import Field from "../../components/Field";
+import SignatureField from "../../components/SignatureField";
+import { LoadingView } from "../../components/Feedback";
+import { SectionLabel } from "../../components/Layout";
+import { colors, GUTTER, radius, space, TOUCH } from "../../theme";
 import * as Location from 'expo-location';
 
 // Haversine distance in meters
@@ -42,6 +49,27 @@ const clinicalQuestions = [
     { id: 'q17', section: 'Plans for Next Shift', text: "Any anticipated changes in the care plan.", type: 'boolean_explain' },
 ];
 
+/** One of the two answers to a yes/no question. */
+function Choice({ label, selected, onPress }: { label: string; selected: boolean; onPress: () => void }) {
+    return (
+        <Pressable
+            onPress={onPress}
+            accessibilityRole="radio"
+            accessibilityState={{ selected }}
+            style={({ pressed }) => [styles.choice, selected && styles.choiceSelected, pressed && !selected && styles.choicePressed]}
+        >
+            <MaterialCommunityIcons
+                name={selected ? "radiobox-marked" : "radiobox-blank"}
+                size={20}
+                color={selected ? colors.brand : colors.textDisabled}
+            />
+            <AppText variant="calloutStrong" color={selected ? 'brand' : 'textSecondary'}>
+                {label}
+            </AppText>
+        </Pressable>
+    );
+}
+
 export default function EndShiftScreen() {
     const { id } = useLocalSearchParams();
     const router = useRouter();
@@ -52,6 +80,8 @@ export default function EndShiftScreen() {
 
     // State for Checklists and Notes
     const [checklistState, setChecklistState] = useState<Record<string, boolean>>({});
+    // Answers typed for checklist items that ask for text instead of a tick (item.type === 'text').
+    const [checklistText, setChecklistText] = useState<Record<string, string>>({});
     const [dailyNote, setDailyNote] = useState("");
 
     // State for Clinical Questionnaire
@@ -62,10 +92,6 @@ export default function EndShiftScreen() {
     const [customerSignature, setCustomerSignature] = useState<string | null>(null);
     const [staffSignature, setStaffSignature] = useState<string | null>(null);
 
-    // UI Toggles for Signature Pads
-    const [showCustomerSigPad, setShowCustomerSigPad] = useState(false);
-    const [showStaffSigPad, setShowStaffSigPad] = useState(false);
-
     // Off-site clock-out enforcement
     const [offSiteReason, setOffSiteReason] = useState("");
     const [isOutsideFacility, setIsOutsideFacility] = useState(false);
@@ -73,17 +99,10 @@ export default function EndShiftScreen() {
 
     // 15-minute minimum guard
     const activeTs = task?.timesheets?.find((ts: any) => ts.end_time === null || ts.end_time === '0' || ts.end_time === '');
-    const activeStartTime: number | null = activeTs
-        ? (/^\d+$/.test(String(activeTs.start_time))
-            ? parseInt(String(activeTs.start_time))
-            : Math.floor(new Date(String(activeTs.start_time).replace(' ', 'T')).getTime() / 1000))
-        : null;
-    const elapsedSeconds = activeStartTime ? Math.floor(Date.now() / 1000) - activeStartTime : 9999;
-    const MIN_SHIFT_SECONDS = 15 * 60;
-    const canSubmit = elapsedSeconds >= MIN_SHIFT_SECONDS;
-    const remainingStopSec = Math.max(0, MIN_SHIFT_SECONDS - elapsedSeconds);
-    const remainingStopMin = Math.floor(remainingStopSec / 60);
-    const remainingStopSecPart = remainingStopSec % 60;
+    const activeStartTime = timesheetStartUnix(activeTs?.start_time);
+    // Keeps the wait current, so the submit button unlocks on its own.
+    const stopGuard = useStopGuard(activeStartTime);
+    const canSubmit = stopGuard.canStop;
 
     useEffect(() => {
         const fetchTask = async () => {
@@ -96,10 +115,14 @@ export default function EndShiftScreen() {
 
                     if (foundTask && foundTask.checklist_items) {
                         const defaultState: Record<string, boolean> = {};
+                        const defaultText: Record<string, string> = {};
                         foundTask.checklist_items.forEach((item: any) => {
                             defaultState[item.id] = (item.finished === "1");
+                            // An answer already on the shift (an earlier visit's) is shown, ready to be corrected.
+                            if (item.type === 'text') defaultText[item.id] = typeof item.answer === 'string' ? item.answer : '';
                         });
                         setChecklistState(defaultState);
+                        setChecklistText(defaultText);
                     }
                 }
             } catch (err) {
@@ -184,8 +207,10 @@ export default function EndShiftScreen() {
         }
 
         // 15-minute minimum enforcement
-        if (!canSubmit) {
-            Alert.alert("Too Early", `You cannot stop the shift until at least 15 minutes have elapsed. Please wait ${remainingStopMin}m ${remainingStopSecPart}s more.`);
+        // Checked against the clock at the moment of the tap, not the last render.
+        const guard = stopGuardAt(activeStartTime);
+        if (!guard.canStop) {
+            Alert.alert("Too Early", `You cannot stop the shift until at least 15 minutes have elapsed. Please wait ${guard.remainingLabel} more.`);
             return;
         }
 
@@ -212,11 +237,12 @@ export default function EndShiftScreen() {
                 task_id: id,
                 action: 'stop',
                 note: `${offSiteNote}${dailyNote}`,
-                checklist_items: task.checklist_items?.map((item: any) => ({
-                    id: item.id,
-                    description: item.description,
-                    finished: checklistState[item.id] ? "1" : "0"
-                })) || [],
+                checklist_items: task.checklist_items?.map((item: any) => {
+                    if (item.type !== 'text') return { id: item.id, description: item.description, finished: checklistState[item.id] ? "1" : "0" };
+                    // A text item counts as done once something is written.
+                    const answer = (checklistText[item.id] || '').trim();
+                    return { id: item.id, description: item.description, type: 'text', answer, finished: answer ? "1" : "0" };
+                }) || [],
                 questionnaire: questionnairePayload,
                 customer_signature: customerSignature,
                 staff_signature: staffSignature
@@ -244,8 +270,8 @@ export default function EndShiftScreen() {
 
     if (loading) {
         return (
-            <View style={{ flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: '#F9FAFB' }}>
-                <ActivityIndicator size="large" color="#3B6BB5" />
+            <View style={styles.screen}>
+                <LoadingView />
             </View>
         );
     }
@@ -253,126 +279,155 @@ export default function EndShiftScreen() {
     // Grouping questions for rendering
     const sections = Array.from(new Set(clinicalQuestions.map(curr => curr.section)));
 
+    // How much of the report is filled in, by the same rules the submit check uses.
+    const answered = clinicalQuestions.filter(q => {
+        const text = (qAnswers[q.id] || '').trim() !== '';
+        if (q.type === 'text') return text;
+        return qBools[q.id] === 'No' || (qBools[q.id] === 'Other' && text);
+    }).length;
+    const total = clinicalQuestions.length;
+
     return (
-        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1, backgroundColor: '#F9FAFB' }}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.screen}>
             <ScrollView
-                contentContainerStyle={{ padding: 20, paddingBottom: 150 }}
+                contentContainerStyle={styles.content}
                 keyboardShouldPersistTaps="handled"
                 automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
             >
 
-                <View style={{ marginBottom: 20 }}>
-                    <Text style={{ fontSize: 24, fontWeight: '800', color: '#111827', marginBottom: 8 }}>
-                        Shift Wrap-Up
-                    </Text>
-                    <Text style={{ fontSize: 16, color: '#4B5563', lineHeight: 22 }}>
-                        Please complete the mandatory clinical report, checklists, and provide daily shift notes before closing out.
-                    </Text>
+                <View style={styles.intro}>
+                    <AppText variant="title" accessibilityRole="header">
+                        Shift wrap-up
+                    </AppText>
+                    <AppText variant="callout" color="textSecondary">
+                        Complete the care report, checklist and signatures to close out this shift. Every question needs an answer.
+                    </AppText>
                 </View>
+
+                <Card style={styles.progress}>
+                    <View style={styles.progressText}>
+                        <AppText variant="calloutStrong">Care report</AppText>
+                        <AppText variant="callout" color="textMuted">
+                            {answered} of {total} answered
+                        </AppText>
+                    </View>
+                    <View style={styles.track} accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: total, now: answered }}>
+                        <View style={[styles.trackFill, { width: `${(answered / total) * 100}%` }, answered === total && styles.trackDone]} />
+                    </View>
+                </Card>
 
                 {/* Checklist Section */}
                 {task?.checklist_items && task.checklist_items.length > 0 && (
-                    <View style={{ backgroundColor: '#ffffff', borderRadius: 16, padding: 20, marginBottom: 24, borderWidth: 1, borderColor: '#E5E7EB' }}>
-                        <Text style={{ fontSize: 16, fontWeight: '800', color: '#111827', marginBottom: 16, textTransform: 'uppercase', letterSpacing: 0.5 }}>
-                            Task Checklist
-                        </Text>
-                        {task.checklist_items.map((item: any, idx: number) => {
-                            const isChecked = checklistState[item.id] === true;
-                            return (
-                                <TouchableOpacity
-                                    key={`cl-${item.id}`}
-                                    onPress={() => toggleChecklist(item.id)}
-                                    style={{
-                                        flexDirection: 'row',
-                                        alignItems: 'center',
-                                        paddingVertical: 12,
-                                        borderTopWidth: idx === 0 ? 0 : 1,
-                                        borderTopColor: '#F3F4F6'
-                                    }}
-                                >
-                                    <MaterialCommunityIcons
-                                        name={isChecked ? "checkbox-marked-circle" : "checkbox-blank-circle-outline"}
-                                        size={28}
-                                        color={isChecked ? "#10B981" : "#D1D5DB"}
-                                        style={{ marginRight: 12 }}
-                                    />
-                                    <Text style={{ fontSize: 16, color: isChecked ? '#6B7280' : '#111827', flex: 1 }}>{item.description}</Text>
-                                </TouchableOpacity>
-                            )
-                        })}
-                    </View>
+                    <>
+                        <SectionLabel>Task checklist</SectionLabel>
+                        <Card padding={0} style={styles.group}>
+                            {task.checklist_items.map((item: any, idx: number) => {
+                                const isChecked = checklistState[item.id] === true;
+                                // An item that asks for a written answer: a text box under its wording.
+                                if (item.type === 'text') {
+                                    return (
+                                        <View key={`cl-${item.id}`} style={[styles.question, idx > 0 && styles.divider]}>
+                                            <AppText variant="calloutStrong">{item.description}</AppText>
+                                            <Field
+                                                multiline
+                                                placeholder="Write your answer…"
+                                                accessibilityLabel={item.description}
+                                                maxLength={2000}
+                                                value={checklistText[item.id] || ''}
+                                                onChangeText={txt => setChecklistText(prev => ({ ...prev, [item.id]: txt }))}
+                                            />
+                                        </View>
+                                    );
+                                }
+                                return (
+                                    <Pressable
+                                        key={`cl-${item.id}`}
+                                        onPress={() => toggleChecklist(item.id)}
+                                        accessibilityRole="checkbox"
+                                        accessibilityState={{ checked: isChecked }}
+                                        style={({ pressed }) => [styles.checkRow, idx > 0 && styles.divider, pressed && styles.rowPressed]}
+                                    >
+                                        <MaterialCommunityIcons
+                                            name={isChecked ? "checkbox-marked-circle" : "checkbox-blank-circle-outline"}
+                                            size={26}
+                                            color={isChecked ? colors.success : colors.borderStrong}
+                                        />
+                                        <AppText variant="body" color={isChecked ? 'textMuted' : 'text'} style={styles.flex}>
+                                            {item.description}
+                                        </AppText>
+                                    </Pressable>
+                                )
+                            })}
+                        </Card>
+                    </>
                 )}
 
                 {/* Questionnaire Section */}
                 {sections.map(sec => (
-                    <View key={sec} style={{ marginBottom: 24 }}>
-                        <Text style={{ fontSize: 18, fontWeight: '800', color: '#111827', marginBottom: 12 }}>{sec}</Text>
+                    <View key={sec}>
+                        <SectionLabel>{sec}</SectionLabel>
+                        <Card padding={0} style={styles.group}>
+                            {clinicalQuestions.filter(q => q.section === sec).map((q, idx) => (
+                                <View key={q.id} style={[styles.question, idx > 0 && styles.divider]}>
+                                    <AppText variant="calloutStrong">{q.text}</AppText>
 
-                        {clinicalQuestions.filter(q => q.section === sec).map(q => (
-                            <View key={q.id} style={{ backgroundColor: '#ffffff', borderRadius: 16, padding: 16, marginBottom: 12, borderWidth: 1, borderColor: '#E5E7EB' }}>
-                                <Text style={{ fontSize: 15, fontWeight: '600', color: '#374151', marginBottom: 12 }}>
-                                    {q.text} <Text style={{ color: '#EF4444' }}>*</Text>
-                                </Text>
-
-                                {q.type === 'text' ? (
-                                    <TextInput
-                                        style={{ backgroundColor: '#F9FAFB', borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 12, padding: 12, minHeight: 80, fontSize: 15, color: '#111827', textAlignVertical: 'top' }}
-                                        multiline
-                                        placeholder="Enter details..."
-                                        placeholderTextColor="#9CA3AF"
-                                        value={qAnswers[q.id] || ''}
-                                        onChangeText={txt => setQAnswers(prev => ({ ...prev, [q.id]: txt }))}
-                                    />
-                                ) : (
-                                    <View>
-                                        <View style={{ flexDirection: 'row', gap: 12, marginBottom: 8 }}>
-                                            <TouchableOpacity
-                                                style={{ flex: 1, backgroundColor: qBools[q.id] === 'No' ? '#EEF3FB' : '#F9FAFB', borderWidth: 1, borderColor: qBools[q.id] === 'No' ? '#3B6BB5' : '#E5E7EB', paddingVertical: 10, borderRadius: 10, alignItems: 'center' }}
-                                                onPress={() => setQBools(prev => ({ ...prev, [q.id]: 'No' }))}
-                                            >
-                                                <Text style={{ fontWeight: '600', color: qBools[q.id] === 'No' ? '#3B6BB5' : '#4B5563' }}>No / None</Text>
-                                            </TouchableOpacity>
-                                            <TouchableOpacity
-                                                style={{ flex: 1, backgroundColor: qBools[q.id] === 'Other' ? '#FEF2F2' : '#F9FAFB', borderWidth: 1, borderColor: qBools[q.id] === 'Other' ? '#EF4444' : '#E5E7EB', paddingVertical: 10, borderRadius: 10, alignItems: 'center' }}
-                                                onPress={() => setQBools(prev => ({ ...prev, [q.id]: 'Other' }))}
-                                            >
-                                                <Text style={{ fontWeight: '600', color: qBools[q.id] === 'Other' ? '#EF4444' : '#4B5563' }}>Yes / Other</Text>
-                                            </TouchableOpacity>
-                                        </View>
-                                        {qBools[q.id] === 'Other' && (
-                                            <TextInput
-                                                style={{ backgroundColor: '#F9FAFB', borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 12, padding: 12, minHeight: 60, fontSize: 15, color: '#111827', textAlignVertical: 'top', marginTop: 8 }}
-                                                multiline
-                                                placeholder="Please explain in detail..."
-                                                placeholderTextColor="#9CA3AF"
-                                                value={qAnswers[q.id] || ''}
-                                                onChangeText={txt => setQAnswers(prev => ({ ...prev, [q.id]: txt }))}
-                                            />
-                                        )}
-                                    </View>
-                                )}
-                            </View>
-                        ))}
+                                    {q.type === 'text' ? (
+                                        <Field
+                                            multiline
+                                            placeholder="Enter details…"
+                                            accessibilityLabel={q.text}
+                                            value={qAnswers[q.id] || ''}
+                                            onChangeText={txt => setQAnswers(prev => ({ ...prev, [q.id]: txt }))}
+                                        />
+                                    ) : (
+                                        <>
+                                            <View style={styles.choices} accessibilityRole="radiogroup">
+                                                <Choice
+                                                    label="No / None"
+                                                    selected={qBools[q.id] === 'No'}
+                                                    onPress={() => setQBools(prev => ({ ...prev, [q.id]: 'No' }))}
+                                                />
+                                                <Choice
+                                                    label="Yes / Other"
+                                                    selected={qBools[q.id] === 'Other'}
+                                                    onPress={() => setQBools(prev => ({ ...prev, [q.id]: 'Other' }))}
+                                                />
+                                            </View>
+                                            {qBools[q.id] === 'Other' && (
+                                                <Field
+                                                    multiline
+                                                    minHeight={56}
+                                                    placeholder="Please explain in detail…"
+                                                    accessibilityLabel={`Explain: ${q.text}`}
+                                                    value={qAnswers[q.id] || ''}
+                                                    onChangeText={txt => setQAnswers(prev => ({ ...prev, [q.id]: txt }))}
+                                                />
+                                            )}
+                                        </>
+                                    )}
+                                </View>
+                            ))}
+                        </Card>
                     </View>
                 ))}
 
                 {/* Off-Site Clock-Out Warning */}
                 {locationChecked && isOutsideFacility && (
-                    <View style={{ backgroundColor: '#FEF2F2', borderRadius: 16, padding: 20, marginBottom: 24, borderWidth: 1.5, borderColor: '#FCA5A5' }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
-                            <MaterialCommunityIcons name="map-marker-alert" size={24} color="#DC2626" style={{ marginRight: 10 }} />
-                            <Text style={{ fontSize: 16, fontWeight: '800', color: '#DC2626', flex: 1 }}>
-                                Off-Site Clock-Out Detected
-                            </Text>
+                    <View style={styles.offSite}>
+                        <View style={styles.offSiteTitle}>
+                            <MaterialCommunityIcons name="map-marker-alert-outline" size={22} color={colors.dangerText} />
+                            <AppText variant="subheading" color="dangerText" style={styles.flex}>
+                                You are away from the facility
+                            </AppText>
                         </View>
-                        <Text style={{ fontSize: 14, color: '#7F1D1D', lineHeight: 20, marginBottom: 16 }}>
-                            Your location is outside the facility's approved zone. A reason is required to complete your clock-out.
-                        </Text>
-                        <TextInput
-                            style={{ backgroundColor: '#ffffff', borderWidth: 1, borderColor: '#FCA5A5', borderRadius: 12, padding: 12, minHeight: 80, fontSize: 15, color: '#111827', textAlignVertical: 'top' }}
+                        <AppText variant="callout" color="dangerText">
+                            Your location is outside the facility&apos;s approved zone. A reason is required to complete your clock-out.
+                        </AppText>
+                        <Field
                             multiline
-                            placeholder="Explain why you are clocking out away from the facility... (required)"
-                            placeholderTextColor="#EF4444"
+                            tone="danger"
+                            placeholder="Why are you clocking out away from the facility? (required)"
+                            accessibilityLabel="Reason for clocking out away from the facility"
                             value={offSiteReason}
                             onChangeText={setOffSiteReason}
                         />
@@ -380,181 +435,76 @@ export default function EndShiftScreen() {
                 )}
 
                 {/* Daily Note Area */}
-                <View style={{ marginBottom: 32 }}>
-                    <Text style={{ fontSize: 18, fontWeight: '800', color: '#111827', marginBottom: 12 }}>Additional Notes</Text>
-                    <TextInput
-                        style={{ backgroundColor: '#ffffff', borderWidth: 1, borderColor: '#E5E7EB', borderRadius: 16, padding: 16, minHeight: 120, fontSize: 16, color: '#111827', textAlignVertical: 'top' }}
-                        multiline
-                        placeholder="Any other issues, observations, or summary points here..."
-                        placeholderTextColor="#9CA3AF"
-                        value={dailyNote}
-                        onChangeText={setDailyNote}
-                    />
-                </View>
+                <SectionLabel>Additional notes</SectionLabel>
+                <Field
+                    multiline
+                    minHeight={110}
+                    placeholder="Any other issues, observations, or summary points…"
+                    accessibilityLabel="Additional notes"
+                    value={dailyNote}
+                    onChangeText={setDailyNote}
+                />
 
                 {/* Signatures Area */}
-                <View style={{ marginBottom: 32 }}>
-                    <Text style={{ fontSize: 18, fontWeight: '800', color: '#111827', marginBottom: 4 }}>Signatures</Text>
-                    <Text style={{ fontSize: 13, color: '#6B7280', marginBottom: 16 }}>Both signatures are required to submit the shift report.</Text>
-
-                    {/* CLIENT SIGNATURE ROW */}
-                    <View style={{ marginBottom: 16 }}>
-                        <TouchableOpacity
-                            onPress={() => setShowCustomerSigPad(true)}
-                            style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#ffffff', padding: 16, borderRadius: 16, borderWidth: 1, borderColor: customerSignature ? '#10B981' : '#E5E7EB', elevation: 1, shadowColor: '#000', shadowOpacity: 0.05, shadowOffset: { width: 0, height: 2 }, shadowRadius: 4 }}
-                        >
-                            <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
-                                {customerSignature ? (
-                                    <View style={{ width: 60, height: 40, backgroundColor: '#F9FAFB', borderRadius: 8, marginRight: 16, borderWidth: 1, borderColor: '#10B981', overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}>
-                                        <Image source={{ uri: customerSignature }} style={{ width: '100%', height: '100%', resizeMode: 'contain' }} />
-                                    </View>
-                                ) : (
-                                    <MaterialCommunityIcons name="draw-pen" size={26} color="#3B6BB5" style={{ marginRight: 16 }} />
-                                )}
-                                <View style={{ flex: 1 }}>
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                        <Text style={{ fontSize: 16, fontWeight: '700', color: '#111827' }}>Client Signature</Text>
-                                        {!customerSignature && <Text style={{ fontSize: 12, color: '#EF4444', fontWeight: '600' }}>*required</Text>}
-                                    </View>
-                                    <Text style={{ fontSize: 13, color: customerSignature ? '#10B981' : '#6B7280', marginTop: 2 }}>{customerSignature ? 'Signature Saved. Tap to redo.' : 'Tap to open drawing pad'}</Text>
-                                </View>
-                            </View>
-                            <MaterialCommunityIcons name="chevron-right" size={24} color="#9CA3AF" />
-                        </TouchableOpacity>
-                    </View>
-
-                    {/* CAREGIVER SIGNATURE ROW */}
-                    <View style={{ marginBottom: 16 }}>
-                        <TouchableOpacity
-                            onPress={() => setShowStaffSigPad(true)}
-                            style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#ffffff', padding: 16, borderRadius: 16, borderWidth: 1, borderColor: staffSignature ? '#10B981' : '#E5E7EB', elevation: 1, shadowColor: '#000', shadowOpacity: 0.05, shadowOffset: { width: 0, height: 2 }, shadowRadius: 4 }}
-                        >
-                            <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}>
-                                {staffSignature ? (
-                                    <View style={{ width: 60, height: 40, backgroundColor: '#F9FAFB', borderRadius: 8, marginRight: 16, borderWidth: 1, borderColor: '#10B981', overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}>
-                                        <Image source={{ uri: staffSignature }} style={{ width: '100%', height: '100%', resizeMode: 'contain' }} />
-                                    </View>
-                                ) : (
-                                    <MaterialCommunityIcons name="draw-pen" size={26} color="#3B6BB5" style={{ marginRight: 16 }} />
-                                )}
-                                <View style={{ flex: 1 }}>
-                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                        <Text style={{ fontSize: 16, fontWeight: '700', color: '#111827' }}>Caregiver Signature</Text>
-                                        {!staffSignature && <Text style={{ fontSize: 12, color: '#EF4444', fontWeight: '600' }}>*required</Text>}
-                                    </View>
-                                    <Text style={{ fontSize: 13, color: staffSignature ? '#10B981' : '#6B7280', marginTop: 2 }}>{staffSignature ? 'Signature Saved. Tap to redo.' : 'Tap to open drawing pad'}</Text>
-                                </View>
-                            </View>
-                            <MaterialCommunityIcons name="chevron-right" size={24} color="#9CA3AF" />
-                        </TouchableOpacity>
-                    </View>
-                </View>
+                <SectionLabel>Signatures</SectionLabel>
+                <SignatureField label="Client signature" value={customerSignature} onChange={setCustomerSignature} />
+                <SignatureField label="Caregiver signature" value={staffSignature} onChange={setStaffSignature} />
 
                 {/* Complete Button */}
-                <TouchableOpacity
+                <Button
+                    label={canSubmit ? "Submit & end shift" : `Wait ${stopGuard.remainingLabel}`}
+                    icon={canSubmit ? "check-circle-outline" : "timer-sand"}
                     onPress={handleCompleteShift}
+                    loading={submitting}
+                    loadingLabel="Submitting…"
                     disabled={submitting || !canSubmit}
-                    style={{ backgroundColor: canSubmit ? '#EF4444' : '#9CA3AF', paddingVertical: 18, borderRadius: 16, alignItems: 'center', flexDirection: 'row', justifyContent: 'center', elevation: 4, shadowColor: '#EF4444', shadowOpacity: 0.3, shadowOffset: { width: 0, height: 4 }, shadowRadius: 12 }}
-                >
-                    {submitting ? (
-                        <ActivityIndicator color="#ffffff" />
-                    ) : !canSubmit ? (
-                        <>
-                            <MaterialCommunityIcons name="timer-sand" size={24} color="#ffffff" style={{ marginRight: 8 }} />
-                            <Text style={{ color: '#ffffff', fontSize: 18, fontWeight: '700' }}>Wait {remainingStopMin}m {remainingStopSecPart}s</Text>
-                        </>
-                    ) : (
-                        <>
-                            <MaterialCommunityIcons name="check-circle" size={24} color="#ffffff" style={{ marginRight: 8 }} />
-                            <Text style={{ color: '#ffffff', fontSize: 18, fontWeight: '700' }}>Submit & Stop Timer</Text>
-                        </>
-                    )}
-                </TouchableOpacity>
+                    style={styles.submit}
+                />
 
             </ScrollView>
-
-            {/* CUSTOMER SIGNATURE MODAL */}
-            <Modal visible={showCustomerSigPad} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setShowCustomerSigPad(false)}>
-                <SafeAreaView style={{ flex: 1, backgroundColor: '#F3F4F6' }}>
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, backgroundColor: '#ffffff', borderBottomWidth: 1, borderBottomColor: '#E5E7EB' }}>
-                        <TouchableOpacity onPress={() => setShowCustomerSigPad(false)} style={{ padding: 8 }}>
-                            <Text style={{ color: '#EF4444', fontSize: 16, fontWeight: '600' }}>Cancel</Text>
-                        </TouchableOpacity>
-                        <Text style={{ color: '#111827', fontSize: 18, fontWeight: '700' }}>Client Signature</Text>
-                        <View style={{ width: 60 }} />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                        <SignatureScreen
-                            onOK={(sig) => {
-                                setCustomerSignature(sig);
-                                setShowCustomerSigPad(false);
-                            }}
-                            onEmpty={() => console.log("Empty")}
-                            descriptionText="Client Signature"
-                            clearText="Clear Drawing"
-                            confirmText="Save Signature"
-                            autoClear={false}
-                            minWidth={1}
-                            maxWidth={4}
-                            dotSize={2}
-                            penColor="#111827"
-                            webStyle={`
-                                body { display: flex; flex-direction: column; height: 100vh; margin: 0; padding: 0; }
-                                .m-signature-pad { flex: 1; display: flex; flex-direction: column; box-shadow: none; border: none; margin: 0; }
-                                .m-signature-pad--body { flex: 1; position: relative; }
-                                .m-signature-pad--body canvas { touch-action: none; position: absolute; left: 0; top: 0; width: 100%; height: 100%; border-radius: 0; box-shadow: none; }
-                                .m-signature-pad--footer { display: flex !important; justify-content: space-between; padding: 20px; align-items: center; background: #ffffff; border-top: 1px solid #E5E7EB; }
-                                .m-signature-pad--footer .description { display: none; }
-                                .button { padding: 14px 24px; font-size: 16px; font-weight: 700; border-radius: 8px; border: none; }
-                                .button.clear { background-color: #FEE2E2; color: #DC2626; }
-                                .button.save { background-color: #10B981; color: #ffffff; }
-                            `}
-                        />
-                    </View>
-                </SafeAreaView>
-            </Modal>
-
-            {/* CAREGIVER SIGNATURE MODAL */}
-            <Modal visible={showStaffSigPad} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setShowStaffSigPad(false)}>
-                <SafeAreaView style={{ flex: 1, backgroundColor: '#F3F4F6' }}>
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, backgroundColor: '#ffffff', borderBottomWidth: 1, borderBottomColor: '#E5E7EB' }}>
-                        <TouchableOpacity onPress={() => setShowStaffSigPad(false)} style={{ padding: 8 }}>
-                            <Text style={{ color: '#EF4444', fontSize: 16, fontWeight: '600' }}>Cancel</Text>
-                        </TouchableOpacity>
-                        <Text style={{ color: '#111827', fontSize: 18, fontWeight: '700' }}>Caregiver Signature</Text>
-                        <View style={{ width: 60 }} />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                        <SignatureScreen
-                            onOK={(sig) => {
-                                setStaffSignature(sig);
-                                setShowStaffSigPad(false);
-                            }}
-                            onEmpty={() => console.log("Empty")}
-                            descriptionText="Caregiver Signature"
-                            clearText="Clear Drawing"
-                            confirmText="Save Signature"
-                            autoClear={false}
-                            minWidth={1}
-                            maxWidth={4}
-                            dotSize={2}
-                            penColor="#111827"
-                            webStyle={`
-                                body { display: flex; flex-direction: column; height: 100vh; margin: 0; padding: 0; }
-                                .m-signature-pad { flex: 1; display: flex; flex-direction: column; box-shadow: none; border: none; margin: 0; }
-                                .m-signature-pad--body { flex: 1; position: relative; }
-                                .m-signature-pad--body canvas { touch-action: none; position: absolute; left: 0; top: 0; width: 100%; height: 100%; border-radius: 0; box-shadow: none; }
-                                .m-signature-pad--footer { display: flex !important; justify-content: space-between; padding: 20px; align-items: center; background: #ffffff; border-top: 1px solid #E5E7EB; }
-                                .m-signature-pad--footer .description { display: none; }
-                                .button { padding: 14px 24px; font-size: 16px; font-weight: 700; border-radius: 8px; border: none; }
-                                .button.clear { background-color: #FEE2E2; color: #DC2626; }
-                                .button.save { background-color: #10B981; color: #ffffff; }
-                            `}
-                        />
-                    </View>
-                </SafeAreaView>
-            </Modal>
-
         </KeyboardAvoidingView >
     );
 }
+
+const styles = StyleSheet.create({
+    screen: { flex: 1, backgroundColor: colors.bg },
+    flex: { flex: 1 },
+    content: { paddingHorizontal: GUTTER, paddingTop: space.sm, paddingBottom: 120 },
+    intro: { gap: space.sm, marginBottom: space.lg },
+    progress: { gap: space.md },
+    progressText: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+    track: { height: 8, borderRadius: 4, backgroundColor: colors.surfaceMuted, overflow: 'hidden' },
+    trackFill: { height: '100%', borderRadius: 4, backgroundColor: colors.brand },
+    trackDone: { backgroundColor: colors.success },
+    group: { overflow: 'hidden' },
+    divider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+    checkRow: { flexDirection: 'row', alignItems: 'center', gap: space.md, minHeight: TOUCH + 8, paddingHorizontal: space.lg, paddingVertical: space.md },
+    rowPressed: { backgroundColor: colors.surfaceMuted },
+    question: { padding: space.lg, gap: space.md },
+    choices: { flexDirection: 'row', gap: space.sm },
+    choice: {
+        flex: 1,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: space.sm,
+        minHeight: TOUCH,
+        borderRadius: radius.md,
+        borderWidth: 1.5,
+        borderColor: colors.border,
+        backgroundColor: colors.surface,
+    },
+    choiceSelected: { borderColor: colors.brand, backgroundColor: colors.brandSoft },
+    choicePressed: { backgroundColor: colors.surfaceMuted },
+    offSite: {
+        marginTop: space.xxl,
+        padding: space.lg,
+        gap: space.md,
+        borderRadius: radius.lg,
+        borderWidth: 1,
+        borderColor: colors.dangerBorder,
+        backgroundColor: colors.dangerSoft,
+    },
+    offSiteTitle: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+    submit: { marginTop: space.xxl },
+});

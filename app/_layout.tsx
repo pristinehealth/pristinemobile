@@ -1,9 +1,13 @@
 import { Stack, useRouter, useSegments } from "expo-router";
 import { useEffect, useState, createContext, useContext } from "react";
 import * as SecureStore from 'expo-secure-store';
-import { View, Text, ActivityIndicator, Alert } from "react-native";
+import { View, ActivityIndicator, Alert, Image, StyleSheet } from "react-native";
+import { StatusBar } from "expo-status-bar";
 import { disconnectSocket, joinStaffRoom } from '../lib/socket';
 import { onSessionExpired } from '../lib/auth-events';
+import AppText from '../components/AppText';
+import { StackHeader } from '../components/Layout';
+import { colors, space } from '../theme';
 
 // 1. Create a simple Auth Context
 type AuthContextType = {
@@ -103,35 +107,13 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
 
   if (!isReady) {
     return (
-      <View style={{
-        flex: 1,
-        justifyContent: "center",
-        alignItems: "center",
-        backgroundColor: '#3B6BB5',
-      }}>
-        <View style={{
-          backgroundColor: '#ffffff',
-          borderRadius: 24,
-          padding: 32,
-          alignItems: 'center',
-          shadowColor: '#000',
-          shadowOpacity: 0.2,
-          shadowOffset: { width: 0, height: 8 },
-          shadowRadius: 24,
-          elevation: 12,
-          marginBottom: 40,
-        }}>
-          <Text style={{ fontSize: 32, fontWeight: '900', color: '#3B6BB5', letterSpacing: -1 }}>
-            Pristine
-          </Text>
-          <Text style={{ fontSize: 16, fontWeight: '600', color: '#6B7280', marginTop: 4 }}>
-            Health Staffing
-          </Text>
-        </View>
-        <ActivityIndicator size="large" color="#ffffff" />
-        <Text style={{ color: 'rgba(255,255,255,0.7)', marginTop: 16, fontSize: 14, fontWeight: '500' }}>
-          Starting up...
-        </Text>
+      <View style={styles.splash}>
+        <StatusBar style="dark" />
+        <Image source={require('../assets/images/logo.png')} style={styles.splashLogo} accessibilityLabel="Pristine Health Staffing" />
+        <ActivityIndicator size="small" color={colors.brand} />
+        <AppText variant="caption" color="textMuted">
+          Starting up…
+        </AppText>
       </View>
     );
   }
@@ -147,39 +129,36 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
 export default function RootLayout() {
   return (
     <AuthProvider>
-      <Stack>
+      {/* Each screen sets its own status bar text: light over the navy band, dark on the
+          white sign-in screens. The phone's dark mode does not change it. */}
+      <Stack
+        screenOptions={{
+          // Pushed screens share one header: a navy strip, then a rounded sheet with the title.
+          header: ({ options, navigation, back }) => (
+            <StackHeader title={options.title ?? ""} onBack={back ? navigation.goBack : undefined} />
+          ),
+          contentStyle: { backgroundColor: colors.bg },
+          // On iOS the status bar follows the screen on top, so it is set here as
+          // well as by the <StatusBar> each screen renders (which Android uses).
+          statusBarStyle: "light",
+        }}
+      >
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-        <Stack.Screen name="login" options={{ headerShown: false }} />
-        <Stack.Screen name="signup" options={{ headerShown: false }} />
-        <Stack.Screen name="forgot-password" options={{ headerShown: false }} />
-        <Stack.Screen name="verify-email" options={{ headerShown: false }} />
+        <Stack.Screen name="login" options={{ headerShown: false, statusBarStyle: "dark" }} />
+        <Stack.Screen name="signup" options={{ headerShown: false, statusBarStyle: "dark" }} />
+        <Stack.Screen name="forgot-password" options={{ headerShown: false, statusBarStyle: "dark" }} />
+        <Stack.Screen name="verify-email" options={{ headerShown: false, statusBarStyle: "dark" }} />
         <Stack.Screen name="modal" options={{ presentation: "modal" }} />
         <Stack.Screen name="timesheet-modal" options={{ presentation: "modal", headerShown: false }} />
-        <Stack.Screen
-          name="tasks/[id]"
-          options={{
-            headerShown: true,
-            title: 'Shift Details',
-            headerBackTitle: "Shifts",
-            headerTintColor: "#ffffff",
-            headerStyle: { backgroundColor: "#3B6BB5" },
-            headerTitleStyle: { fontWeight: "700", color: "#ffffff" },
-            headerShadowVisible: false,
-          }}
-        />
-        <Stack.Screen
-          name="tasks/end-shift"
-          options={{
-            headerShown: true,
-            title: "End Shift",
-            headerBackTitle: "Back",
-            headerTintColor: "#ffffff",
-            headerStyle: { backgroundColor: "#3B6BB5" },
-            headerTitleStyle: { fontWeight: "700", color: "#ffffff" },
-            headerShadowVisible: false,
-          }}
-        />
+        <Stack.Screen name="tasks/[id]" options={{ title: "Shift" }} />
+        <Stack.Screen name="tasks/end-shift" options={{ title: "End shift" }} />
+        <Stack.Screen name="timesheets/[id]" options={{ title: "Timesheet" }} />
       </Stack>
     </AuthProvider>
   );
 }
+
+const styles = StyleSheet.create({
+  splash: { flex: 1, alignItems: "center", justifyContent: "center", gap: space.md, backgroundColor: colors.surface },
+  splashLogo: { width: 190, height: 95, resizeMode: "contain", marginBottom: space.md },
+});

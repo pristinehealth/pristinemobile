@@ -1,12 +1,47 @@
-import { View, Text, FlatList, ActivityIndicator, TouchableOpacity, RefreshControl, ScrollView, Animated } from "react-native";
+import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, View } from "react-native";
 import { useEffect, useState, useCallback } from "react";
 import { useRouter } from "expo-router";
 import { useFocusEffect } from 'expo-router';
 import { fetchWithAuth } from "../../lib/api";
-import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { getSocket, joinStaffRoom } from '../../lib/socket';
+import { formatLongDay, initials } from "../../lib/format";
+import { useAuth } from "../_layout";
+import ActiveShiftCard from "../../components/ActiveShiftCard";
+import AppText from "../../components/AppText";
+import Card from "../../components/Card";
+import StatTabs from "../../components/StatTabs";
+import ShiftCard from "../../components/ShiftCard";
+import { EmptyState, Skeleton } from "../../components/Feedback";
+import { ScreenHeader } from "../../components/Layout";
+import { colors, GUTTER, space } from "../../theme";
 
 type FilterType = 'All' | 'Today' | 'Upcoming' | 'Completed';
+
+const EMPTY_MESSAGE: Record<FilterType, { title: string; message: string }> = {
+  Today: { title: 'Nothing scheduled today', message: 'Shifts assigned to you for today will show up here.' },
+  Upcoming: { title: 'No upcoming shifts', message: 'New shifts appear here as soon as they are assigned to you.' },
+  Completed: { title: 'No completed shifts yet', message: 'Shifts you finish will be listed here.' },
+  All: { title: 'No shifts yet', message: 'You have no assigned shifts right now.' },
+};
+
+/** Placeholder cards shown while the first page of shifts loads. */
+function ShiftListSkeleton() {
+  return (
+    <View style={styles.list} accessibilityLabel="Loading shifts">
+      {[0, 1, 2].map((i) => (
+        <Card key={i} style={styles.skeletonCard}>
+          <View style={styles.skeletonRow}>
+            <Skeleton style={styles.skeletonDate} />
+            <View style={styles.skeletonLines}>
+              <Skeleton style={styles.skeletonTitle} />
+              <Skeleton style={styles.skeletonLine} />
+            </View>
+          </View>
+        </Card>
+      ))}
+    </View>
+  );
+}
 
 export default function HomeTab() {
   const [tasks, setTasks] = useState<any[]>([]);
@@ -24,6 +59,7 @@ export default function HomeTab() {
   const [counts, setCounts] = useState({ all: 0, today: 0, upcoming: 0, completed: 0 });
 
   const router = useRouter();
+  const { user } = useAuth();
 
   // ── Real-time socket listener ──────────────────────────────────────────
   useEffect(() => {
@@ -151,17 +187,6 @@ export default function HomeTab() {
     loadTasks(false, startIdx);
   };
 
-  const getStatusColor = (status: string) => {
-    switch (status) {
-      case '1': return { bg: '#FEF2F2', text: '#DC2626', label: 'Not Started' };
-      case '2': return { bg: '#EFF6FF', text: '#2563EB', label: 'Awaiting Feedback' };
-      case '3': return { bg: '#F8FAFC', text: '#64748B', label: 'Testing' };
-      case '4': return { bg: '#ECFCCB', text: '#65A30D', label: 'In Progress' };
-      case '5': return { bg: '#ECFDF5', text: '#059669', label: 'Complete' };
-      default: return { bg: '#F3F4F6', text: '#4B5563', label: 'Unknown' };
-    }
-  };
-
   // ── Active shift banner ──────────────────────────────────────────
   const activeShiftTask = tasks.find((t) => t.status !== '5' && taskHasActiveShift(t));
 
@@ -223,320 +248,96 @@ export default function HomeTab() {
     return aDate.localeCompare(bDate);
   });
 
-  const renderItem = ({ item }: { item: any }) => {
-    const statusConfig = getStatusColor(item.status);
+  const openShift = (item: any) =>
+    item.status === "5" ? router.push(`/timesheet-modal?taskId=${item.id}`) : router.push(`/tasks/${item.id}`);
 
-    return (
-      <TouchableOpacity
-        onPress={() => item.status === "5" ? router.push(`/timesheet-modal?taskId=${item.id}`) : router.push(`/tasks/${item.id}`)}
-        style={{
-          backgroundColor: '#ffffff',
-          borderRadius: 16,
-          padding: 20,
-          marginBottom: 16,
-          marginHorizontal: 20,
-          borderWidth: 1,
-          borderColor: '#F3F4F6',
-          elevation: 2,
-          shadowColor: '#111827',
-          shadowOpacity: 0.04,
-          shadowOffset: { width: 0, height: 2 },
-          shadowRadius: 8
-        }}
-      >
-        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12 }}>
-          <View style={{ flex: 1, paddingRight: 12 }}>
-            <Text style={{ fontSize: 18, fontWeight: '700', color: '#111827', marginBottom: 4 }}>
-              {item.name}
-            </Text>
-            {item.project_data && (
-              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                <MaterialCommunityIcons name="office-building" size={14} color="#6B7280" style={{ marginRight: 4 }} />
-                <Text style={{ fontSize: 14, color: '#6B7280' }}>
-                  {item.project_data.name || "Unknown Project"}
-                </Text>
-              </View>
-            )}
-            {item.project_data?.extracted_address && (
-              <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4 }}>
-                <MaterialCommunityIcons name="map-marker-outline" size={14} color="#6B7280" style={{ marginRight: 4 }} />
-                <Text style={{ fontSize: 14, color: '#6B7280' }}>
-                  {item.project_data.extracted_address}
-                  {item.project_data.extracted_city ? `, ${item.project_data.extracted_city}` : ''}
-                </Text>
-              </View>
-            )}
-          </View>
-          <View style={{
-            backgroundColor: statusConfig.bg,
-            paddingHorizontal: 10,
-            paddingVertical: 4,
-            borderRadius: 12,
-          }}>
-            <Text style={{ color: statusConfig.text, fontSize: 12, fontWeight: '600' }}>
-              {statusConfig.label}
-            </Text>
-          </View>
-        </View>
-
-        <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 8, paddingTop: 16, borderTopWidth: 1, borderTopColor: '#F3F4F6' }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', marginRight: 16 }}>
-            <MaterialCommunityIcons name="calendar-clock" size={18} color="#9CA3AF" style={{ marginRight: 6 }} />
-            {(() => {
-              if (item.status === '5') {
-                if (item.datefinished) {
-                  const parts = item.datefinished.split(/[ \-T:]/);
-                  const dDate = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]), 12, 0, 0);
-                  return <Text style={{ fontSize: 14, color: '#4B5563', fontWeight: '500' }}>{`Completed ${dDate.toLocaleDateString()}`}</Text>;
-                } else if (item.timesheets && item.timesheets.length > 0) {
-                  const maxEnd = Math.max(...item.timesheets.map((ts: any) => parseInt(ts.end_time || "0")));
-                  if (maxEnd > 0) {
-                    return <Text style={{ fontSize: 14, color: '#4B5563', fontWeight: '500' }}>{`Completed ${new Date(maxEnd * 1000).toLocaleDateString()}`}</Text>;
-                  }
-                }
-                return <Text style={{ fontSize: 14, color: '#4B5563', fontWeight: '500' }}>Completed</Text>;
-              }
-
-              if (item.startdate && item.startdate !== "0000-00-00") {
-                const parts = item.startdate.split(/[ \-T:]/);
-                const targetDate = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]), 12, 0, 0);
-
-                const nowD = new Date();
-                nowD.setHours(0, 0, 0, 0);
-                const targetMidnight = new Date(targetDate);
-                targetMidnight.setHours(0, 0, 0, 0);
-
-                const diffTime = targetMidnight.getTime() - nowD.getTime();
-                const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-
-                const dateString = targetDate.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-
-                if (diffDays === 0) {
-                  return <Text style={{ fontSize: 14, color: '#059669', fontWeight: '800' }}>Today ({dateString})</Text>;
-                } else if (diffDays === 1) {
-                  return <Text style={{ fontSize: 14, color: '#EA580C', fontWeight: '800' }}>Tomorrow ({dateString})</Text>;
-                } else if (diffDays > 1 && diffDays <= 3) {
-                  return <Text style={{ fontSize: 14, color: '#EA580C', fontWeight: '800' }}>Coming Soon ({dateString})</Text>;
-                } else if (diffDays > 3) {
-                  return <Text style={{ fontSize: 14, color: '#d39920', fontWeight: '600' }}>{dateString}</Text>;
-                } else if (diffDays < 0) {
-                  return <Text style={{ fontSize: 14, color: '#EF4444', fontWeight: '800' }}>Past Due ({dateString})</Text>;
-                }
-
-                return <Text style={{ fontSize: 14, color: '#4B5563', fontWeight: '500' }}>{dateString}</Text>;
-              }
-
-              return <Text style={{ fontSize: 14, color: '#4B5563', fontWeight: '500' }}>No Date</Text>;
-            })()}
-          </View>
-
-          {item.priority && (
-            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-              <MaterialCommunityIcons name="flag-variant" size={18} color="#9CA3AF" style={{ marginRight: 6 }} />
-              <Text style={{ fontSize: 14, color: '#4B5563', fontWeight: '500' }}>
-                Priority {item.priority}
-              </Text>
-            </View>
-          )}
-        </View>
-      </TouchableOpacity>
-    );
-  };
-
-  const FilterPill = ({ label, count, filterKey }: { label: string, count: number, filterKey: FilterType }) => {
-    const isActive = activeFilter === filterKey;
-    return (
-      <TouchableOpacity
-        onPress={() => setActiveFilter(filterKey)}
-        style={{
-          backgroundColor: isActive ? '#3B6BB5' : '#ffffff',
-          paddingHorizontal: 16,
-          paddingVertical: 8,
-          borderRadius: 20,
-          marginRight: 8,
-          borderWidth: 1,
-          borderColor: isActive ? '#3B6BB5' : '#E5E7EB',
-          flexDirection: 'row',
-          alignItems: 'center'
-        }}
-      >
-        <Text style={{ color: isActive ? '#ffffff' : '#4B5563', fontWeight: '600', fontSize: 14, marginRight: 6 }}>
-          {label}
-        </Text>
-        <View style={{ backgroundColor: isActive ? 'rgba(255,255,255,0.2)' : '#F3F4F6', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 10 }}>
-          <Text style={{ color: isActive ? '#ffffff' : '#6B7280', fontSize: 12, fontWeight: '700' }}>
-            {count}
-          </Text>
-        </View>
-      </TouchableOpacity>
-    )
-  };
+  const empty = EMPTY_MESSAGE[activeFilter];
 
   return (
-    <View style={{ flex: 1, backgroundColor: '#F9FAFB' }}>
-
-      {/* ── Active Shift Card ─────────────────────────────────────── */}
-      {activeShiftTask && (() => {
-        // Pulsing dot animation
-        const pulseAnim = new Animated.Value(1);
-        Animated.loop(
-          Animated.sequence([
-            Animated.timing(pulseAnim, { toValue: 0.3, duration: 800, useNativeDriver: true }),
-            Animated.timing(pulseAnim, { toValue: 1, duration: 800, useNativeDriver: true }),
-          ])
-        ).start();
-
-        // Inline elapsed timer
-        const ElapsedTimer = () => {
-          const [elapsed, setElapsed] = useState(0);
-          useEffect(() => {
-            if (!activeStartTimeUnix) return;
-            const initial = Math.max(0, Math.floor(Date.now() / 1000) - activeStartTimeUnix);
-            setElapsed(initial);
-            const id = setInterval(() => {
-              setElapsed(Math.max(0, Math.floor(Date.now() / 1000) - activeStartTimeUnix!));
-            }, 1000);
-            return () => clearInterval(id);
-          }, []);
-          const h = Math.floor(elapsed / 3600);
-          const m = Math.floor((elapsed % 3600) / 60);
-          const s = elapsed % 60;
-          const p = (n: number) => n.toString().padStart(2, '0');
-          return (
-            <Text style={{ fontSize: 28, fontWeight: '800', color: '#ffffff', fontVariant: ['tabular-nums'], letterSpacing: 1 }}>
-              {h > 0 ? `${p(h)}:${p(m)}:${p(s)}` : `${p(m)}:${p(s)}`}
-            </Text>
-          );
-        };
-
-        return (
-          <TouchableOpacity
-            activeOpacity={0.92}
-            onPress={() => router.push(`/tasks/${activeShiftTask.id}`)}
-            style={{
-              marginHorizontal: 16,
-              marginTop: 16,
-              marginBottom: 4,
-              backgroundColor: '#0F2027',
-              borderRadius: 20,
-              padding: 20,
-              borderWidth: 1,
-              borderColor: '#1E3A2F',
-              shadowColor: '#10B981',
-              shadowOpacity: 0.25,
-              shadowOffset: { width: 0, height: 6 },
-              shadowRadius: 16,
-              elevation: 8,
-            }}
+    <View style={styles.screen}>
+      <ScreenHeader
+        eyebrow={formatLongDay(now)}
+        title={user?.firstname ? `Hi, ${user.firstname} 👋` : 'My shifts'}
+        right={
+          <Pressable
+            onPress={() => router.push('/(tabs)/profile')}
+            accessibilityRole="button"
+            accessibilityLabel="Open my profile"
+            hitSlop={6}
+            style={({ pressed }) => [styles.avatar, pressed && styles.avatarPressed]}
           >
-            {/* Top row: live dot + SHIFT IN PROGRESS label + timer */}
-            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 14 }}>
-              {/* Pulsing dot */}
-              <View style={{ width: 24, height: 24, alignItems: 'center', justifyContent: 'center', marginRight: 8 }}>
-                <View style={{ position: 'absolute', width: 24, height: 24, borderRadius: 12, backgroundColor: '#10B981', opacity: 0.2 }} />
-                <Animated.View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: '#10B981', opacity: pulseAnim }} />
-              </View>
-              <Text style={{ fontSize: 11, fontWeight: '700', color: '#10B981', letterSpacing: 2, textTransform: 'uppercase', flex: 1 }}>
-                Shift in Progress
-              </Text>
-              {/* Elapsed timer */}
-              {activeStartTimeUnix ? <ElapsedTimer /> : (
-                <Text style={{ fontSize: 18, fontWeight: '700', color: '#6B7280' }}>--:--</Text>
-              )}
-            </View>
+            <AppText variant="bodyStrong" color="onDark">
+              {initials(user?.firstname, user?.lastname)}
+            </AppText>
+          </Pressable>
+        }
+      >
+        <StatTabs<FilterType>
+          value={activeFilter}
+          onChange={setActiveFilter}
+          options={[
+            { key: 'Today', label: 'Today', count: counts.today },
+            { key: 'Upcoming', label: 'Upcoming', count: counts.upcoming },
+            { key: 'Completed', label: 'Completed', count: counts.completed },
+          ]}
+        />
+      </ScreenHeader>
 
-            {/* Divider */}
-            <View style={{ height: 1, backgroundColor: '#1E3A2F', marginBottom: 14 }} />
-
-            {/* Task info */}
-            <View style={{ marginBottom: 16 }}>
-              <Text style={{ fontSize: 17, fontWeight: '700', color: '#F9FAFB', marginBottom: 4 }} numberOfLines={1}>
-                {activeShiftTask.name}
-              </Text>
-              {activeShiftTask.project_data?.name && (
-                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                  <MaterialCommunityIcons name="office-building-outline" size={13} color="#6B7280" style={{ marginRight: 4 }} />
-                  <Text style={{ fontSize: 13, color: '#9CA3AF' }} numberOfLines={1}>
-                    {activeShiftTask.project_data.name}
-                  </Text>
-                </View>
-              )}
-              {activeShiftTask.project_data?.extracted_address ? (
-                <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 2 }}>
-                  <MaterialCommunityIcons name="map-marker-outline" size={13} color="#6B7280" style={{ marginRight: 4 }} />
-                  <Text style={{ fontSize: 13, color: '#9CA3AF' }} numberOfLines={1}>
-                    {activeShiftTask.project_data.extracted_address}
-                    {activeShiftTask.project_data.extracted_city ? `, ${activeShiftTask.project_data.extracted_city}` : ''}
-                  </Text>
-                </View>
-              ) : null}
-            </View>
-
-            {/* CTA */}
-            <View style={{
-              backgroundColor: '#EF4444',
-              borderRadius: 12,
-              paddingVertical: 12,
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}>
-              <MaterialCommunityIcons name="stop-circle-outline" size={18} color="#ffffff" style={{ marginRight: 6 }} />
-              <Text style={{ color: '#ffffff', fontSize: 15, fontWeight: '700' }}>End Shift</Text>
-            </View>
-          </TouchableOpacity>
-        );
-      })()}
-      {/* ───────────────────────────────────────────────────────────── */}
-
-      {/* Horizontal Filter Bar */}
-      <View style={{ backgroundColor: '#ffffff', borderBottomWidth: 1, borderBottomColor: '#E5E7EB' }}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 20, paddingVertical: 12 }}>
-          <FilterPill label="Today" count={counts.today} filterKey="Today" />
-          <FilterPill label="Upcoming" count={counts.upcoming} filterKey="Upcoming" />
-          <FilterPill label="Completed" count={counts.completed} filterKey="Completed" />
-          <FilterPill label="All" count={counts.all} filterKey="All" />
-        </ScrollView>
-      </View>
-
-      {/* Content */}
       {loading ? (
-        <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
-          <ActivityIndicator size="large" color="#3B6BB5" />
-        </View>
+        <ShiftListSkeleton />
       ) : (
         <FlatList
           data={filteredTasks}
           keyExtractor={(item, index) => `task-${String(item.id)}-${index}`}
-          renderItem={renderItem}
-          contentContainerStyle={{ paddingTop: 16, paddingBottom: 40 }}
+          renderItem={({ item }) => <ShiftCard item={item} onPress={() => openShift(item)} />}
+          contentContainerStyle={styles.list}
           refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#3B6BB5" />
+            <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.brand} />
           }
           onEndReached={handleLoadMore}
           onEndReachedThreshold={0.5}
+          ListHeaderComponent={
+            activeShiftTask ? (
+              <ActiveShiftCard
+                task={activeShiftTask}
+                startTimeUnix={activeStartTimeUnix}
+                onPress={() => router.push(`/tasks/${activeShiftTask.id}`)}
+              />
+            ) : undefined
+          }
           ListFooterComponent={
             fetchingMore ? (
-              <View style={{ paddingVertical: 20, alignItems: 'center' }}>
-                <ActivityIndicator size="small" color="#3B6BB5" />
+              <View style={styles.footer}>
+                <ActivityIndicator size="small" color={colors.brand} />
               </View>
-            ) : null
+            ) : undefined
           }
-          ListEmptyComponent={
-            <View style={{ alignItems: 'center', justifyContent: 'center', paddingVertical: 100 }}>
-              <View style={{ backgroundColor: '#EEF3FB', padding: 24, borderRadius: 100, marginBottom: 20 }}>
-                <MaterialCommunityIcons name="calendar-check" size={48} color="#3B6BB5" />
-              </View>
-              <Text style={{ fontSize: 18, fontWeight: '700', color: '#111827', marginBottom: 8 }}>
-                No Shifts Found
-              </Text>
-              <Text style={{ fontSize: 14, color: '#6B7280', textAlign: 'center', paddingHorizontal: 40 }}>
-                There are no assigned shifts matching this filter category.
-              </Text>
-            </View>
-          }
+          ListEmptyComponent={<EmptyState icon="calendar-blank-outline" title={empty.title} message={empty.message} />}
         />
       )}
     </View>
   );
 }
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: colors.bg },
+  list: { paddingHorizontal: GUTTER, paddingTop: space.lg, paddingBottom: space.xxxl },
+  footer: { paddingVertical: space.xl, alignItems: 'center' },
+  avatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255, 255, 255, 0.18)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.28)',
+  },
+  avatarPressed: { backgroundColor: 'rgba(255, 255, 255, 0.3)' },
+  skeletonCard: { marginBottom: space.md },
+  skeletonRow: { flexDirection: 'row', alignItems: 'center', gap: space.md },
+  skeletonDate: { width: 52, height: 56, borderRadius: 14 },
+  skeletonLines: { flex: 1, gap: space.sm },
+  skeletonTitle: { height: 16, width: '70%' },
+  skeletonLine: { height: 12, width: '45%' },
+});

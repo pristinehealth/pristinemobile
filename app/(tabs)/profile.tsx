@@ -1,8 +1,16 @@
-import { View, Text, ScrollView, ActivityIndicator, TouchableOpacity, RefreshControl, Alert } from "react-native";
+import { Alert, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import { useEffect, useState } from "react";
+import Constants from 'expo-constants';
 import { fetchWithAuth } from "../../lib/api";
-import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { formatDate, initials } from "../../lib/format";
 import { useAuth } from "../_layout";
+import AppText from "../../components/AppText";
+import Button from "../../components/Button";
+import Card from "../../components/Card";
+import Pill from "../../components/Pill";
+import { LoadingView } from "../../components/Feedback";
+import { InfoRow, ScreenHeader, SectionLabel } from "../../components/Layout";
+import { colors, GUTTER, space } from "../../theme";
 
 export default function ProfileTab() {
     const [profile, setProfile] = useState<any>(null);
@@ -10,6 +18,23 @@ export default function ProfileTab() {
     const [refreshing, setRefreshing] = useState(false);
     const [deleting, setDeleting] = useState(false);
     const { signOut } = useAuth();
+
+    const handleLogout = () => {
+        Alert.alert(
+            "Log Out",
+            "Are you sure you want to log out of Pristine Staffing?",
+            [
+                { text: "Cancel", style: "cancel" },
+                {
+                    text: "Log Out",
+                    style: "destructive",
+                    onPress: async () => {
+                        await signOut();
+                    }
+                }
+            ]
+        );
+    };
 
     const handleDeleteAccount = () => {
         Alert.alert(
@@ -25,7 +50,7 @@ export default function ProfileTab() {
                         try {
                             const res = await fetchWithAuth("/api/mobile/profile", { method: 'DELETE' });
                             const text = await res.text();
-                            
+
                             let json: any = {};
                             try {
                                 json = text ? JSON.parse(text) : {};
@@ -76,113 +101,85 @@ export default function ProfileTab() {
         loadProfile();
     };
 
-    const InfoRow = ({ icon, label, value }: { icon: any, label: string, value: string }) => (
-        <View style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 16, borderBottomWidth: 1, borderBottomColor: '#F3F4F6' }}>
-            <View style={{ backgroundColor: '#EEF3FB', padding: 12, borderRadius: 12, marginRight: 16 }}>
-                <MaterialCommunityIcons name={icon} size={24} color="#3B6BB5" />
-            </View>
-            <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 13, color: '#6B7280', marginBottom: 4, fontWeight: '600', textTransform: 'uppercase' }}>{label}</Text>
-                <Text style={{ fontSize: 16, color: '#111827', fontWeight: '500' }}>{value || 'Not provided'}</Text>
-            </View>
-        </View>
-    );
+    const name = [profile?.firstname, profile?.lastname].filter(Boolean).join(' ');
+    const version = Constants.expoConfig?.version;
 
     return (
-        <View style={{ flex: 1, backgroundColor: '#F9FAFB' }}>
+        <View style={styles.screen}>
+            <ScreenHeader title="Profile" />
             {loading ? (
-                <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
-                    <ActivityIndicator size="large" color="#3B6BB5" />
-                </View>
+                <LoadingView />
             ) : (
                 <ScrollView
-                    contentContainerStyle={{ padding: 24, paddingBottom: 60 }}
+                    contentContainerStyle={styles.content}
                     refreshControl={
-                        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#3B6BB5" />
+                        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.brand} />
                     }
                 >
-                    {/* Avatar Header */}
-                    <View style={{ alignItems: 'center', marginBottom: 40, marginTop: 20 }}>
-                        <View style={{
-                            width: 100,
-                            height: 100,
-                            borderRadius: 50,
-                            backgroundColor: '#3B6BB5',
-                            justifyContent: 'center',
-                            alignItems: 'center',
-                            marginBottom: 16,
-                            elevation: 4,
-                            shadowColor: '#3B6BB5',
-                            shadowOpacity: 0.3,
-                            shadowOffset: { width: 0, height: 4 },
-                            shadowRadius: 12
-                        }}>
-                            <Text style={{ fontSize: 36, fontWeight: '800', color: '#ffffff' }}>
-                                {profile?.firstname ? profile.firstname.charAt(0) : 'S'}
-                            </Text>
+                    <Card style={styles.identity}>
+                        <View style={styles.avatar}>
+                            <AppText variant="title" color="onDark">
+                                {initials(profile?.firstname, profile?.lastname)}
+                            </AppText>
                         </View>
-                        <Text style={{ fontSize: 24, fontWeight: '800', color: '#111827', marginBottom: 8 }}>
-                            {profile?.firstname} {profile?.lastname}
-                        </Text>
-                        <View style={{ backgroundColor: '#EEF3FB', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20 }}>
-                            <Text style={{ color: '#3B6BB5', fontSize: 14, fontWeight: '700' }}>
-                                {profile?.role ? 'Role ID: ' + profile.role : 'Staff Member'}
-                            </Text>
+                        <View style={styles.identityText}>
+                            <AppText variant="heading" numberOfLines={2}>
+                                {name || 'Staff member'}
+                            </AppText>
+                            <Pill label="Staff member" tone="brand" icon="badge-account-horizontal-outline" />
                         </View>
-                    </View>
+                    </Card>
 
-                    {/* Details Card */}
-                    <View style={{ backgroundColor: '#ffffff', borderRadius: 20, paddingHorizontal: 20, elevation: 2, shadowColor: '#111827', shadowOpacity: 0.04, shadowOffset: { width: 0, height: 2 }, shadowRadius: 8 }}>
-                        <InfoRow icon="email-outline" label="Email Address" value={profile?.email} />
-                        <InfoRow icon="phone-outline" label="Phone Number" value={profile?.phonenumber} />
-                        <InfoRow icon="calendar-account-outline" label="Date Joined" value={profile?.datecreated ? new Date(profile.datecreated).toLocaleDateString() : ''} />
-                    </View>
+                    <SectionLabel>Contact</SectionLabel>
+                    <Card style={styles.group}>
+                        <InfoRow icon="email-outline" label="Email address" value={profile?.email || 'Not provided'} />
+                        <InfoRow icon="phone-outline" label="Phone number" value={profile?.phonenumber || 'Not provided'} />
+                        <InfoRow
+                            icon="calendar-account-outline"
+                            label="Date joined"
+                            value={profile?.datecreated ? formatDate(new Date(String(profile.datecreated).replace(' ', 'T'))) : 'Not provided'}
+                            last
+                        />
+                    </Card>
 
-                    {/* Logout Button */}
-                    <TouchableOpacity
-                        onPress={signOut}
-                        style={{
-                            backgroundColor: '#FEF2F2',
-                            paddingVertical: 18,
-                            borderRadius: 16,
-                            alignItems: 'center',
-                            flexDirection: 'row',
-                            justifyContent: 'center',
-                            marginTop: 40,
-                            borderWidth: 1,
-                            borderColor: '#FEE2E2'
-                        }}
-                    >
-                        <MaterialCommunityIcons name="logout" size={20} color="#DC2626" style={{ marginRight: 8 }} />
-                        <Text style={{ color: '#DC2626', fontSize: 16, fontWeight: '700' }}>Log Out from Device</Text>
-                    </TouchableOpacity>
-
-                    {/* Delete Account Button */}
-                    <TouchableOpacity
+                    <SectionLabel>Account</SectionLabel>
+                    <Button label="Log out" icon="logout" variant="secondary" onPress={handleLogout} />
+                    <Button
+                        label="Delete my account"
+                        icon="delete-outline"
+                        variant="dangerGhost"
+                        size="md"
                         onPress={handleDeleteAccount}
-                        disabled={deleting}
-                        style={{
-                            paddingVertical: 18,
-                            borderRadius: 16,
-                            alignItems: 'center',
-                            flexDirection: 'row',
-                            justifyContent: 'center',
-                            marginTop: 48,
-                            borderWidth: 1,
-                            borderColor: '#FEE2E2',
-                            opacity: deleting ? 0.5 : 1
-                        }}
-                    >
-                        {deleting ? (
-                            <ActivityIndicator color="#DC2626" style={{ marginRight: 8 }} />
-                        ) : (
-                            <MaterialCommunityIcons name="delete-outline" size={20} color="#DC2626" style={{ marginRight: 8 }} />
-                        )}
-                        <Text style={{ color: '#DC2626', fontSize: 16, fontWeight: '700' }}>Delete My Account</Text>
-                    </TouchableOpacity>
+                        loading={deleting}
+                        loadingLabel="Deleting…"
+                        style={styles.delete}
+                    />
 
+                    {version ? (
+                        <AppText variant="caption" color="textDisabled" align="center" style={styles.version}>
+                            Pristine Health · version {version}
+                        </AppText>
+                    ) : null}
                 </ScrollView>
             )}
         </View>
     );
 }
+
+const styles = StyleSheet.create({
+    screen: { flex: 1, backgroundColor: colors.bg },
+    content: { paddingHorizontal: GUTTER, paddingTop: space.lg, paddingBottom: space.huge },
+    identity: { flexDirection: 'row', alignItems: 'center', gap: space.lg, padding: space.xl },
+    identityText: { flex: 1, gap: space.sm },
+    avatar: {
+        width: 68,
+        height: 68,
+        borderRadius: 34,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: colors.brand,
+    },
+    group: { paddingVertical: space.xs },
+    delete: { marginTop: space.sm },
+    version: { marginTop: space.xxl },
+});

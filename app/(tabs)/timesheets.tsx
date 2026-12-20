@@ -1,9 +1,59 @@
-import { View, Text, FlatList, RefreshControl, ActivityIndicator, TouchableOpacity } from "react-native";
-import { Stack, useRouter } from "expo-router";
+import { ActivityIndicator, FlatList, RefreshControl, StyleSheet, View } from "react-native";
+import { useRouter } from "expo-router";
 import { useEffect, useState } from "react";
-import { fetchWithAuth } from "../../lib/api";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
+import { fetchWithAuth } from "../../lib/api";
 import { getSocket, joinStaffRoom } from '../../lib/socket';
+import { formatTimeRange, hoursBetween, stampToDate } from "../../lib/format";
+import AppText from "../../components/AppText";
+import Card from "../../components/Card";
+import DateBlock from "../../components/DateBlock";
+import { EmptyState, Skeleton } from "../../components/Feedback";
+import { ScreenHeader } from "../../components/Layout";
+import { colors, GUTTER, radius, space } from "../../theme";
+
+/** One finished shift: the day, what it was, when, and the hours logged. */
+function TimesheetRow({ ts, onPress }: { ts: any; onPress: () => void }) {
+    const s = stampToDate(ts.start_time);
+    const e = stampToDate(ts.end_time);
+    const hours = hoursBetween(s, e);
+
+    return (
+        <Card onPress={onPress} style={styles.row} accessibilityLabel={`${ts.task_name || 'Unknown shift'}, ${s.toLocaleDateString()}, ${hours} hours`}>
+            <DateBlock date={s} />
+            <View style={styles.rowBody}>
+                <AppText variant="subheading" numberOfLines={1}>
+                    {ts.task_name || 'Unknown shift'}
+                </AppText>
+                <AppText variant="callout" color="textMuted" numberOfLines={1}>
+                    {formatTimeRange(s, e)}
+                </AppText>
+            </View>
+            <View style={styles.hours}>
+                <AppText variant="calloutStrong" color="brand">
+                    {hours}h
+                </AppText>
+            </View>
+            <MaterialCommunityIcons name="chevron-right" size={22} color={colors.textDisabled} />
+        </Card>
+    );
+}
+
+function TimesheetListSkeleton() {
+    return (
+        <View style={styles.list} accessibilityLabel="Loading timesheets">
+            {[0, 1, 2, 3].map((i) => (
+                <Card key={i} style={styles.row}>
+                    <Skeleton style={styles.skeletonDate} />
+                    <View style={styles.skeletonLines}>
+                        <Skeleton style={styles.skeletonTitle} />
+                        <Skeleton style={styles.skeletonLine} />
+                    </View>
+                </Card>
+            ))}
+        </View>
+    );
+}
 
 export default function TimesheetsScreen() {
     const [timesheets, setTimesheets] = useState<any[]>([]);
@@ -100,91 +150,52 @@ export default function TimesheetsScreen() {
         fetchAllData(false, startIdx);
     };
 
-    const renderItem = ({ item: ts }: { item: any }) => {
-        const isUnixS = /^\d+$/.test(String(ts.start_time));
-        const isUnixE = /^\d+$/.test(String(ts.end_time));
-        const s = isUnixS ? new Date(parseInt(ts.start_time) * 1000) : new Date(String(ts.start_time).replace(' ', 'T'));
-        const e = isUnixE ? new Date(parseInt(ts.end_time) * 1000) : new Date(String(ts.end_time).replace(' ', 'T'));
-        const hours = ((e.getTime() - s.getTime()) / (1000 * 3600)).toFixed(2);
-
-        return (
-            <TouchableOpacity
-                onPress={() => router.push(`/timesheets/${ts.id}`)}
-                style={{ backgroundColor: '#ffffff', padding: 16, borderRadius: 16, borderWidth: 1, borderColor: '#E5E7EB', marginBottom: 16 }}
-            >
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 12 }}>
-                    <View style={{ flex: 1, paddingRight: 16 }}>
-                        <Text style={{ fontSize: 16, fontWeight: '700', color: '#111827', marginBottom: 4 }} numberOfLines={1}>
-                            {ts.task_name || 'Unknown Shift'}
-                        </Text>
-                        <Text style={{ fontSize: 13, fontWeight: '600', color: '#6B7280', textTransform: 'uppercase' }}>
-                            {s.toLocaleDateString()}
-                        </Text>
-                    </View>
-                    <View style={{ backgroundColor: '#EEF3FB', paddingVertical: 6, paddingHorizontal: 16, borderRadius: 12 }}>
-                        <Text style={{ color: '#3B6BB5', fontWeight: '800', fontSize: 16 }}>{hours}h</Text>
-                    </View>
-                </View>
-
-                <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#F9FAFB', padding: 12, borderRadius: 12, borderWidth: 1, borderColor: '#F3F4F6' }}>
-                    <MaterialCommunityIcons name="clock-start" size={16} color="#4B5563" style={{ marginRight: 6 }} />
-                    <View style={{ flex: 1 }}>
-                        <Text style={{ fontSize: 14, color: '#4B5563', fontWeight: '500' }}>
-                            {s.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} - {e.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                        </Text>
-                    </View>
-                    <MaterialCommunityIcons name="chevron-right" size={20} color="#9CA3AF" />
-                </View>
-            </TouchableOpacity>
-        );
-    };
-
     return (
-        <View style={{ flex: 1, backgroundColor: '#F9FAFB' }}>
-            <Stack.Screen options={{ title: "Timesheets" }} />
-
-            <View style={{ paddingHorizontal: 24, paddingTop: 24, paddingBottom: 12 }}>
-                <Text style={{ fontSize: 24, fontWeight: '800', color: '#111827', marginBottom: 8 }}>
-                    My Timesheets
-                </Text>
-                <Text style={{ fontSize: 16, color: '#6B7280' }}>
-                    Your complete history of logged shifts and durations.
-                </Text>
-            </View>
+        <View style={styles.screen}>
+            <ScreenHeader title="Timesheets" subtitle="Your logged shifts and hours." />
 
             {loading && !refreshing ? (
-                <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
-                    <ActivityIndicator size="large" color="#3B6BB5" />
-                </View>
+                <TimesheetListSkeleton />
             ) : (
                 <FlatList
                     data={timesheets}
                     keyExtractor={(item) => String(item.id)}
-                    renderItem={renderItem}
-                    contentContainerStyle={{ paddingHorizontal: 24, paddingBottom: 60 }}
+                    renderItem={({ item }) => <TimesheetRow ts={item} onPress={() => router.push(`/timesheets/${item.id}`)} />}
+                    contentContainerStyle={styles.list}
                     refreshControl={
-                        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#3B6BB5" />
+                        <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.brand} />
                     }
                     onEndReached={handleLoadMore}
                     onEndReachedThreshold={0.5}
                     ListFooterComponent={
                         fetchingMore ? (
-                            <View style={{ paddingVertical: 20, alignItems: 'center' }}>
-                                <ActivityIndicator size="small" color="#3B6BB5" />
+                            <View style={styles.footer}>
+                                <ActivityIndicator size="small" color={colors.brand} />
                             </View>
-                        ) : null
+                        ) : undefined
                     }
                     ListEmptyComponent={
-                        <View style={{ backgroundColor: '#ffffff', padding: 32, borderRadius: 16, borderWidth: 1, borderColor: '#E5E7EB', alignItems: 'center', marginTop: 12 }}>
-                            <MaterialCommunityIcons name="clock-outline" size={48} color="#D1D5DB" style={{ marginBottom: 16 }} />
-                            <Text style={{ fontSize: 18, fontWeight: '700', color: '#9CA3AF', marginBottom: 8 }}>No Timesheets Found</Text>
-                            <Text style={{ fontSize: 15, color: '#9CA3AF', textAlign: 'center' }}>
-                                You have not completed any shifts yet.
-                            </Text>
-                        </View>
+                        <EmptyState
+                            icon="clock-outline"
+                            title="No timesheets yet"
+                            message="Each shift you complete is logged here with its hours."
+                        />
                     }
                 />
             )}
         </View>
     );
 }
+
+const styles = StyleSheet.create({
+    screen: { flex: 1, backgroundColor: colors.bg },
+    list: { paddingHorizontal: GUTTER, paddingTop: space.lg, paddingBottom: space.xxxl },
+    footer: { paddingVertical: space.xl, alignItems: 'center' },
+    row: { flexDirection: 'row', alignItems: 'center', gap: space.md, marginBottom: space.md },
+    rowBody: { flex: 1, gap: 2 },
+    hours: { paddingHorizontal: space.md, paddingVertical: 6, borderRadius: radius.pill, backgroundColor: colors.brandSoft },
+    skeletonDate: { width: 52, height: 56, borderRadius: radius.md },
+    skeletonLines: { flex: 1, gap: space.sm },
+    skeletonTitle: { height: 16, width: '65%' },
+    skeletonLine: { height: 12, width: '40%' },
+});

@@ -1,82 +1,44 @@
 import React from "react";
 import { Tabs } from "expo-router";
-import { useColorScheme, TouchableOpacity, Alert } from "react-native";
+import { StyleSheet } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { useAuth } from "../_layout";
+import { colors } from "../../theme";
 
-export default function TabLayout() {
-  const scheme = useColorScheme();
-  const activeColor = '#F0A030'; // Pristine Health brand orange (accent)
-  const { signOut } = useAuth();
+type IconName = React.ComponentProps<typeof MaterialCommunityIcons>['name'];
 
-  const handleLogout = () => {
-    Alert.alert(
-      "Log Out",
-      "Are you sure you want to log out of Pristine Staffing?",
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Log Out",
-          style: "destructive",
-          onPress: async () => {
-            await signOut();
-          }
-        }
-      ]
-    );
+/** A tab icon that is filled when its tab is selected and outlined otherwise. */
+const tabIcon = (selected: IconName, idle: IconName) =>
+  function TabIcon({ color, focused }: { color: unknown; focused: boolean }) {
+    return <MaterialCommunityIcons name={focused ? selected : idle} size={26} color={color as string} />;
   };
 
+export default function TabLayout() {
   return (
     <Tabs
       screenOptions={{
-        tabBarActiveTintColor: activeColor,
-        headerShown: true, // We will show it natively now
-        headerShadowVisible: false,
-        headerStyle: {
-          backgroundColor: '#3B6BB5', // Theme color
+        // Each tab draws its own title, so the system header is off.
+        headerShown: false,
+        tabBarActiveTintColor: colors.brand,
+        tabBarInactiveTintColor: colors.textMuted,
+        tabBarStyle: {
+          backgroundColor: colors.surface,
+          borderTopColor: colors.border,
+          borderTopWidth: StyleSheet.hairlineWidth,
         },
-        headerTintColor: '#ffffff',
-        headerTitleStyle: {
-          fontWeight: '700',
-        },
-        headerRight: () => (
-          <TouchableOpacity onPress={handleLogout} style={{ marginRight: 16, padding: 8 }}>
-            <MaterialCommunityIcons name="logout-variant" size={24} color="#ffffff" />
-          </TouchableOpacity>
-        ),
+        tabBarLabelStyle: { fontSize: 11, fontWeight: '600' },
       }}
     >
       <Tabs.Screen
         name="index"
-        options={{
-          headerTitle: "My Shifts",
-          title: "Dashboard",
-          tabBarIcon: ({ color }) => (
-            <MaterialCommunityIcons name="view-dashboard" size={26} color={color} />
-          )
-        }}
+        options={{ title: "Shifts", tabBarIcon: tabIcon('calendar-check', 'calendar-check-outline') }}
       />
-
       <Tabs.Screen
         name="timesheets"
-        options={{
-          headerTitle: "Timesheet Ledger",
-          title: "Timesheets",
-          tabBarIcon: ({ color }) => (
-            <MaterialCommunityIcons name="clock-outline" size={26} color={color} />
-          )
-        }}
+        options={{ title: "Timesheets", tabBarIcon: tabIcon('clock', 'clock-outline') }}
       />
-
       <Tabs.Screen
         name="profile"
-        options={{
-          headerTitle: "My Profile",
-          title: "Profile",
-          tabBarIcon: ({ color }) => (
-            <MaterialCommunityIcons name="account-circle" size={26} color={color} />
-          )
-        }}
+        options={{ title: "Profile", tabBarIcon: tabIcon('account-circle', 'account-circle-outline') }}
       />
     </Tabs>
   );

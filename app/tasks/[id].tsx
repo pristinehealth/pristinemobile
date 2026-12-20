@@ -1,9 +1,19 @@
-import { View, Text, ScrollView, ActivityIndicator, TouchableOpacity, Alert, RefreshControl, Modal } from "react-native";
+import { Alert, Modal, Pressable, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useState, useRef } from "react";
 import { fetchWithAuth } from "../../lib/api";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import LiveTimer from "../../components/LiveTimer";
+import AppText from "../../components/AppText";
+import Button from "../../components/Button";
+import Card from "../../components/Card";
+import Pill from "../../components/Pill";
+import { EmptyState, LoadingView, Notice } from "../../components/Feedback";
+import { BottomBar, CardHeading, IconTile, InfoRow, ModalHeader, Sheet } from "../../components/Layout";
+import { dayFromStamp, formatLongDay, formatTime, formatTimeRange, shiftWindow } from "../../lib/format";
+import { clockInOpensUnix, useStartGuard } from "../../lib/startGuard";
+import { stopGuardAt, timesheetStartUnix, useStopGuard } from "../../lib/stopGuard";
+import { colors, GUTTER, radius, shadow, space } from "../../theme";
 import * as Location from 'expo-location';
 import MapView, { Marker, Circle, PROVIDER_GOOGLE } from 'react-native-maps';
 
@@ -33,6 +43,7 @@ export default function TaskDetailScreen() {
     const [locationPermission, setLocationPermission] = useState(false);
     const [mapModalVisible, setMapModalVisible] = useState(false);
     const [showAgreementModal, setShowAgreementModal] = useState(false);
+    const [instructionsOpen, setInstructionsOpen] = useState(false);
 
     const SHIFT_AGREEMENT_TEXT =
         "By starting this shift, I confirm I will work only the assigned hours. " +
@@ -170,33 +181,41 @@ export default function TaskDetailScreen() {
         }
     };
 
+    // Check explicitly for '0' or '' or null which are native "Ongoing" states inside Perfex
+    const nativeActiveTimesheet = task?.timesheets?.find((ts: any) => ts.end_time === null || ts.end_time === "0" || ts.end_time === "");
+    const isTimerRunning = !!(nativeActiveTimesheet && nativeActiveTimesheet.task_id === id);
+    const activeStartTime = timesheetStartUnix(nativeActiveTimesheet?.start_time);
+
+    // 15-minute stop guard. The hook keeps the countdown current while the
+    // caregiver is waiting, so the button unlocks on its own.
+    const guardStart = isTimerRunning ? activeStartTime : null;
+    const stopGuard = useStopGuard(guardStart);
+    const canStopShift = stopGuard.canStop;
+
+    // Early clock-in guard: the server refuses a start before this moment,
+    // so the button stays locked until then and unlocks on its own.
+    const startGuard = useStartGuard(isTimerRunning ? null : clockInOpensUnix(task));
+
     if (loading && !refreshing) {
         return (
-            <View style={{ flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: '#F9FAFB' }}>
-                <ActivityIndicator size="large" color="#3B6BB5" />
+            <View style={styles.screen}>
+                <LoadingView />
             </View>
         );
     }
 
     if (!task && !loading) {
         return (
-            <View style={{ flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: '#F9FAFB' }}>
-                <Text style={{ fontSize: 18, color: '#6B7280' }}>Shift not found.</Text>
-                <TouchableOpacity style={{ marginTop: 16 }} onPress={() => router.back()}>
-                    <Text style={{ color: '#3B6BB5', fontSize: 16, fontWeight: '600' }}>Go Back</Text>
-                </TouchableOpacity>
+            <View style={[styles.screen, styles.centered]}>
+                <EmptyState
+                    icon="calendar-remove-outline"
+                    title="Shift not found"
+                    message="This shift may have been removed or reassigned."
+                    action={<Button label="Go back" variant="secondary" size="md" onPress={() => router.back()} />}
+                />
             </View>
         );
     }
-
-    // Check explicitly for '0' or '' or null which are native "Ongoing" states inside Perfex
-    const nativeActiveTimesheet = task?.timesheets?.find((ts: any) => ts.end_time === null || ts.end_time === "0" || ts.end_time === "");
-    const isTimerRunning = !!(nativeActiveTimesheet && nativeActiveTimesheet.task_id === id);
-    const activeStartTime = nativeActiveTimesheet
-        ? (/^\d+$/.test(String(nativeActiveTimesheet.start_time))
-            ? parseInt(nativeActiveTimesheet.start_time)
-            : Math.floor(new Date(String(nativeActiveTimesheet.start_time).replace(' ', 'T')).getTime() / 1000))
-        : null;
 
     // Check if another shift is active globally to prevent dual-timer confusion
     const isAnotherShiftActive = !isTimerRunning && (nativeActiveTimesheet && nativeActiveTimesheet.task_id !== id);
@@ -239,204 +258,232 @@ export default function TaskDetailScreen() {
     const taskDateStr = rawTaskDate ? String(rawTaskDate).split(' ')[0].split('T')[0] : '';
     const isWrongDate = !isTimerRunning && taskDateStr && todayStr !== taskDateStr;
 
-    // --- 15-min stop guard ---
-    const nowUnix = Math.floor(Date.now() / 1000);
-    const elapsedSeconds = isTimerRunning && activeStartTime ? nowUnix - activeStartTime : 0;
-    const MIN_SHIFT_SECONDS = 15 * 60; // 900 s
-    const canStopShift = !isTimerRunning || elapsedSeconds >= MIN_SHIFT_SECONDS;
-    const remainingStopSec = isTimerRunning ? Math.max(0, MIN_SHIFT_SECONDS - elapsedSeconds) : 0;
-    const remainingStopMin = Math.floor(remainingStopSec / 60);
-    const remainingStopSecPart = remainingStopSec % 60;
+    const scheduledDay = dayFromStamp(task.startdate);
+    const scheduledWindow = shiftWindow(task);
+    const instructions: string = (task.description || "").replace(/<[^>]+>/g, "").trim();
+    // Long instructions start folded to four lines.
+    const instructionsLong = instructions.length > 170 || instructions.split("\n").length > 4;
+    const isTooEarly = !isWrongDate && startGuard.tooEarly && !!startGuard.opensAt;
+    const startBlocked = task.status === "5" || isAnotherShiftActive || isWrongDate || isTooEarly;
+    const startLabel = task.status === "5"
+        ? "Shift complete"
+        : isAnotherShiftActive ? "Another shift active"
+            : isWrongDate ? "Not scheduled today"
+                : isTooEarly ? `Opens at ${formatTime(startGuard.opensAt!)}` : "Start shift";
 
     return (
-        <View style={{ flex: 1, backgroundColor: '#F9FAFB' }}>
+        <View style={styles.screen}>
 
             <ScrollView
-                contentContainerStyle={{ padding: 24, paddingBottom: 60 }}
+                contentContainerStyle={styles.content}
                 refreshControl={
-                    <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#3B6BB5" />
+                    <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.brand} />
                 }
             >
 
                 {/* Task Title & Company */}
-                <View style={{ marginBottom: 24 }}>
-                    <Text style={{ fontSize: 24, fontWeight: '800', color: '#111827', marginBottom: 8 }}>
-                        {task.name}
-                    </Text>
-                    {task.project_data && (
-                        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                            <MaterialCommunityIcons name="office-building" size={20} color="#6B7280" style={{ marginRight: 8 }} />
-                            <Text style={{ fontSize: 16, color: '#4B5563', fontWeight: '500' }}>
-                                {task.project_data.name || "Unknown Project"}
-                            </Text>
-                        </View>
-                    )}
-                </View>
-
-                {/* Client Contact Info Card */}
-                {clientData && (
-                    <View style={{ backgroundColor: '#ffffff', padding: 20, borderRadius: 16, borderWidth: 1, borderColor: '#E5E7EB', marginBottom: 24 }}>
-                        <Text style={{ fontSize: 14, fontWeight: '700', color: '#9CA3AF', textTransform: 'uppercase', marginBottom: 12 }}>
-                            Service Information
-                        </Text>
-
-                        {(addressField?.value || clientData.address) && (
-                            <View style={{ flexDirection: 'row', alignItems: 'flex-start', marginBottom: 12 }}>
-                                <MaterialCommunityIcons name="map-marker" size={18} color="#3B6BB5" style={{ marginRight: 10, marginTop: 2 }} />
-                                <View style={{ flex: 1 }}>
-                                    <Text style={{ fontSize: 15, color: '#111827' }}>{(addressField?.value || clientData.address)?.replace(/<[^>]+>/g, '')}</Text>
-                                    {(cityField?.value || zipField?.value || clientData.city || clientData.zip) && (
-                                        <Text style={{ fontSize: 15, color: '#111827', marginTop: 2 }}>{cityField?.value || clientData.city} {stateField?.value || clientData.state} {zipField?.value || clientData.zip}</Text>
-                                    )}
-                                </View>
-                            </View>
-                        )}
-
-                        {hasCoordinates && (
-                            <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
-                                <MaterialCommunityIcons name="crosshairs-gps" size={18} color="#3B6BB5" style={{ marginRight: 10 }} />
-                                <Text style={{ fontSize: 13, color: '#6B7280', fontFamily: 'Courier' }}>
-                                    Lat: {targetLat} | Lng: {targetLng}
-                                </Text>
-                            </View>
-                        )}
-
-                        {clientData.phonenumber && (
-                            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                                <MaterialCommunityIcons name="phone" size={18} color="#3B6BB5" style={{ marginRight: 10 }} />
-                                <Text style={{ fontSize: 15, color: '#111827' }}>{clientData.phonenumber}</Text>
-                            </View>
-                        )}
-                    </View>
-                )}
-
-                {/* Location Map View */}
-                {hasCoordinates && (
-                    <TouchableOpacity
-                        onPress={() => setMapModalVisible(true)}
-                        style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: '#EEF3FB', padding: 16, borderRadius: 16, borderWidth: 1, borderColor: '#5585CC', marginBottom: 24 }}
-                    >
-                        <MaterialCommunityIcons name="map-search" size={24} color="#3B6BB5" style={{ marginRight: 10 }} />
-                        <Text style={{ fontSize: 16, fontWeight: '700', color: '#3B6BB5' }}>Show Service Facility Map</Text>
-                    </TouchableOpacity>
-                )}
-
-                {/* Info Cards */}
-                <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 32 }}>
-                    <View style={{ flex: 1, backgroundColor: '#ffffff', padding: 16, borderRadius: 16, marginRight: 8, borderWidth: 1, borderColor: '#E5E7EB' }}>
-                        <Text style={{ fontSize: 12, fontWeight: '600', color: '#6B7280', marginBottom: 4 }}>DATE</Text>
-                        <Text style={{ fontSize: 15, fontWeight: '700', color: '#111827' }}>
-                            {task.startdate ? new Date(task.startdate.split(' ')[0] + 'T12:00:00').toLocaleDateString() : 'Unscheduled'}
-                        </Text>
-                    </View>
-                    <View style={{ flex: 1, backgroundColor: '#ffffff', padding: 16, borderRadius: 16, marginLeft: 8, borderWidth: 1, borderColor: '#E5E7EB' }}>
-                        <Text style={{ fontSize: 12, fontWeight: '600', color: '#6B7280', marginBottom: 4 }}>STATUS</Text>
-                        <Text style={{ fontSize: 15, fontWeight: '700', color: '#111827' }}>
-                            {task.status === "5" ? "Complete" : task.status === "4" ? "In Progress" : "Scheduled"}
-                        </Text>
-                    </View>
-                </View>
-
-                {/* Date-lock notice */}
-                {isWrongDate && (
-                    <View style={{ backgroundColor: '#FEF3C7', borderRadius: 12, padding: 12, marginBottom: 12, flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: '#FDE68A' }}>
-                        <MaterialCommunityIcons name="calendar-alert" size={20} color="#D97706" style={{ marginRight: 8 }} />
-                        <Text style={{ color: '#92400E', fontSize: 14, fontWeight: '600', flex: 1 }}>
-                            Shift opens on {new Date(taskDateStr + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}
-                        </Text>
-                    </View>
-                )}
-
-                {/* 15-min stop notice */}
-                {isTimerRunning && !canStopShift && (
-                    <View style={{ backgroundColor: '#EEF3FB', borderRadius: 12, padding: 12, marginBottom: 12, flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: '#5585CC' }}>
-                        <MaterialCommunityIcons name="timer-sand" size={20} color="#3B6BB5" style={{ marginRight: 8 }} />
-                        <Text style={{ color: '#1E3A5F', fontSize: 14, fontWeight: '600', flex: 1 }}>
-                            Can stop after 15 min · {remainingStopMin}m {remainingStopSecPart}s remaining
-                        </Text>
-                    </View>
-                )}
-
-                <TouchableOpacity
-                    onPress={() => {
-                        if (isTimerRunning) {
-                            if (!canStopShift) {
-                                Alert.alert("Too Early", `You cannot stop the shift until at least 15 minutes have elapsed. Please wait ${remainingStopMin}m ${remainingStopSecPart}s more.`);
-                                return;
-                            }
-                            router.push(`/tasks/end-shift?id=${id}`);
-                        } else {
-                            // Show agreement modal before starting
-                            setShowAgreementModal(true);
-                        }
-                    }}
-                    disabled={actionLoading || verifyingLocation || task.status === "5" || isAnotherShiftActive || (!isTimerRunning && !!isWrongDate)}
-                    style={{
-                        backgroundColor: isTimerRunning
-                            ? (canStopShift ? '#EF4444' : '#9CA3AF')
-                            : (task.status === "5" || isAnotherShiftActive || isWrongDate ? '#D1D5DB' : '#10B981'),
-                        paddingVertical: 18,
-                        borderRadius: 16,
-                        alignItems: 'center',
-                        flexDirection: 'row',
-                        justifyContent: 'center',
-                        elevation: 4,
-                        shadowColor: isTimerRunning ? '#EF4444' : '#10B981',
-                        shadowOpacity: 0.3,
-                        shadowOffset: { width: 0, height: 4 },
-                        shadowRadius: 12,
-                        marginBottom: 32
-                    }}
-                >
-                    {verifyingLocation ? (
-                        <>
-                            <ActivityIndicator color="#ffffff" style={{ marginRight: 8 }} />
-                            <Text style={{ color: '#ffffff', fontSize: 18, fontWeight: '700' }}>Verifying Location...</Text>
-                        </>
-                    ) : actionLoading ? (
-                        <ActivityIndicator color="#ffffff" />
-                    ) : isTimerRunning ? (
-                        <>
-                            <Text style={{ color: '#ffffff', fontSize: 18, fontWeight: '700', marginRight: 8 }}>Stop Shift -</Text>
-                            {activeStartTime && <LiveTimer startTimeUnix={activeStartTime} />}
-                        </>
+                <View style={styles.summary}>
+                    {task.status === "5" ? (
+                        <Pill label="Complete" tone="success" icon="check" />
+                    ) : task.status === "4" ? (
+                        <Pill label="In progress" tone="success" dot />
                     ) : (
-                        <>
-                            <MaterialCommunityIcons name="clock-start" size={24} color="#ffffff" style={{ marginRight: 8 }} />
-                            <Text style={{ color: '#ffffff', fontSize: 18, fontWeight: '700' }}>
-                                {isAnotherShiftActive ? "Another Shift Active" : isWrongDate ? "Not Scheduled Today" : "Start Shift"}
-                            </Text>
-                        </>
+                        <Pill label="Scheduled" tone="success" />
                     )}
-                </TouchableOpacity>
+                    <AppText variant="title" accessibilityRole="header">
+                        {task.name}
+                    </AppText>
+                    {task.project_data && (
+                        <AppText variant="body" color="textSecondary">
+                            {task.project_data.name || "Unknown project"}
+                        </AppText>
+                    )}
+                </View>
+
+                {/* Running timer */}
+                {isTimerRunning && activeStartTime && (
+                    <View style={styles.timerCard}>
+                        <AppText variant="overline" style={styles.timerLabel}>
+                            Time on shift
+                        </AppText>
+                        <LiveTimer startTimeUnix={activeStartTime} size="large" showIcon={false} />
+                        <AppText variant="callout" color="onDarkMuted">
+                            Started at {formatTime(new Date(activeStartTime * 1000))}
+                        </AppText>
+                    </View>
+                )}
+
+                {/* Schedule */}
+                <Card style={styles.group}>
+                    <InfoRow
+                        icon="calendar-blank-outline"
+                        label="Date"
+                        value={scheduledDay ? formatLongDay(scheduledDay) : 'Unscheduled'}
+                        last={!scheduledWindow}
+                    />
+                    {scheduledWindow && (
+                        <InfoRow
+                            icon="clock-outline"
+                            label="Scheduled time"
+                            value={formatTimeRange(scheduledWindow.start, scheduledWindow.end)}
+                            last
+                        />
+                    )}
+                </Card>
+
+                {/* Where: address, phone and a map preview */}
+                {(clientData || hasCoordinates) && (
+                    <Card style={styles.block}>
+                        <CardHeading icon="map-marker" title="Location" />
+                        {clientData && (addressField?.value || clientData.address) && (
+                            <View style={styles.address}>
+                                <AppText variant="bodyStrong" selectable>
+                                    {(addressField?.value || clientData.address)?.replace(/<[^>]+>/g, '')}
+                                </AppText>
+                                {(cityField?.value || zipField?.value || clientData.city || clientData.zip) && (
+                                    <AppText variant="body" color="textSecondary" selectable>
+                                        {cityField?.value || clientData.city} {stateField?.value || clientData.state} {zipField?.value || clientData.zip}
+                                    </AppText>
+                                )}
+                            </View>
+                        )}
+
+                        {clientData?.phonenumber && (
+                            <View style={styles.phone}>
+                                <MaterialCommunityIcons name="phone-outline" size={18} color={colors.textMuted} />
+                                <AppText variant="callout" color="textSecondary" selectable>
+                                    {clientData.phonenumber}
+                                </AppText>
+                            </View>
+                        )}
+
+                        {/* A still picture of the place; the full map opens from the button. */}
+                        {hasCoordinates && (
+                            <>
+                                <View style={styles.mapPreview} pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants">
+                                    <MapView
+                                        provider={PROVIDER_GOOGLE}
+                                        style={StyleSheet.absoluteFill}
+                                        liteMode
+                                        scrollEnabled={false}
+                                        zoomEnabled={false}
+                                        rotateEnabled={false}
+                                        pitchEnabled={false}
+                                        toolbarEnabled={false}
+                                        initialRegion={{
+                                            latitude: targetLat!,
+                                            longitude: targetLng!,
+                                            latitudeDelta: 0.006,
+                                            longitudeDelta: 0.006,
+                                        }}
+                                    >
+                                        <Marker coordinate={{ latitude: targetLat!, longitude: targetLng! }} pinColor={colors.brand} />
+                                    </MapView>
+                                </View>
+                                <Button
+                                    label="View on map"
+                                    icon="map-search-outline"
+                                    variant="secondary"
+                                    size="md"
+                                    onPress={() => setMapModalVisible(true)}
+                                />
+                            </>
+                        )}
+                    </Card>
+                )}
 
                 {/* Description */}
-                {task.description && task.description.trim().length > 0 && (
-                    <View style={{ marginBottom: 32 }}>
-                        <Text style={{ fontSize: 18, fontWeight: '700', color: '#111827', marginBottom: 12 }}>Instructions</Text>
-                        <View style={{ backgroundColor: '#ffffff', padding: 20, borderRadius: 16, borderWidth: 1, borderColor: '#E5E7EB' }}>
-                            <Text style={{ fontSize: 15, color: '#4B5563', lineHeight: 24 }}>
-                                {task.description.replace(/<[^>]+>/g, '').trim()}
-                            </Text>
-                        </View>
-                    </View>
+                {instructions.length > 0 && (
+                    <Card style={styles.block}>
+                        <CardHeading icon="file-document-outline" title="Instructions" />
+                        <AppText variant="callout" color="textSecondary" style={styles.instructions} numberOfLines={instructionsOpen || !instructionsLong ? undefined : 4}>
+                            {instructions}
+                        </AppText>
+                        {instructionsLong && (
+                            <Pressable
+                                onPress={() => setInstructionsOpen((open) => !open)}
+                                hitSlop={8}
+                                accessibilityRole="button"
+                                accessibilityState={{ expanded: instructionsOpen }}
+                                style={styles.more}
+                            >
+                                <AppText variant="calloutStrong" color="brand">
+                                    {instructionsOpen ? "Show less" : "Show more"}
+                                </AppText>
+                                <MaterialCommunityIcons name={instructionsOpen ? "chevron-up" : "chevron-down"} size={18} color={colors.brand} />
+                            </Pressable>
+                        )}
+                    </Card>
                 )}
 
             </ScrollView>
 
+            <BottomBar>
+                {/* Date-lock notice */}
+                {isWrongDate && (
+                    <Notice tone="warning" icon="calendar-alert">
+                        Shift opens on {new Date(taskDateStr + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}
+                    </Notice>
+                )}
+
+                {/* Early clock-in notice */}
+                {isTooEarly && task.status !== "5" && !isAnotherShiftActive && (
+                    <Notice tone="warning" icon="clock-alert-outline">
+                        Too early to clock in · opens at {formatTime(startGuard.opensAt!)}
+                    </Notice>
+                )}
+
+                {/* 15-min stop notice */}
+                {isTimerRunning && !canStopShift && (
+                    <Notice tone="brand" icon="timer-sand">
+                        Can stop after 15 min · {stopGuard.remainingLabel} remaining
+                    </Notice>
+                )}
+
+                {isTimerRunning ? (
+                    <Button
+                        label="End shift"
+                        icon="stop-circle-outline"
+                        variant="danger"
+                        dimmed={!canStopShift}
+                        loading={actionLoading}
+                        disabled={actionLoading || verifyingLocation}
+                        onPress={() => {
+                            // Checked against the clock at the moment of the tap, not the last render.
+                            const guard = stopGuardAt(guardStart);
+                            if (!guard.canStop) {
+                                Alert.alert("Too Early", `You cannot stop the shift until at least 15 minutes have elapsed. Please wait ${guard.remainingLabel} more.`);
+                                return;
+                            }
+                            router.push(`/tasks/end-shift?id=${id}`);
+                        }}
+                    />
+                ) : (
+                    <Button
+                        label={startLabel}
+                        icon={startBlocked ? undefined : "play-circle-outline"}
+                        variant="success"
+                        loading={verifyingLocation || actionLoading}
+                        loadingLabel={verifyingLocation ? "Verifying location…" : undefined}
+                        disabled={actionLoading || verifyingLocation || !!startBlocked}
+                        // Show agreement modal before starting
+                        onPress={() => setShowAgreementModal(true)}
+                    />
+                )}
+            </BottomBar>
+
             {hasCoordinates && (
-                <Modal visible={mapModalVisible} animationType="slide" presentationStyle="pageSheet">
-                    <View style={{ flex: 1, backgroundColor: '#000' }}>
-                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 20, paddingTop: 40, backgroundColor: '#111827' }}>
-                            <Text style={{ color: '#fff', fontSize: 18, fontWeight: '700' }}>Service Facility Map</Text>
-                            <TouchableOpacity onPress={() => setMapModalVisible(false)} style={{ backgroundColor: '#374151', padding: 8, borderRadius: 20 }}>
-                                <MaterialCommunityIcons name="close" size={24} color="#fff" />
-                            </TouchableOpacity>
-                        </View>
+                <Modal visible={mapModalVisible} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setMapModalVisible(false)}>
+                    <View style={styles.screen}>
+                        <ModalHeader
+                            title="Service location"
+                            subtitle={`Clock in within ${allowedRadius} m  ·  ${targetLat}, ${targetLng}`}
+                            onClose={() => setMapModalVisible(false)}
+                        />
                         <MapView
                             ref={mapRef}
                             provider={PROVIDER_GOOGLE}
-                            style={{ flex: 1 }}
+                            style={styles.map}
                             initialRegion={{
                                 latitude: targetLat!,
                                 longitude: targetLng!,
@@ -450,40 +497,25 @@ export default function TaskDetailScreen() {
                             <Circle
                                 center={{ latitude: targetLat!, longitude: targetLng! }}
                                 radius={allowedRadius}
-                                fillColor="rgba(239, 68, 68, 0.2)"
-                                strokeColor="rgba(239, 68, 68, 0.8)"
+                                fillColor="rgba(29, 95, 208, 0.18)"
+                                strokeColor="rgba(29, 95, 208, 0.85)"
                                 strokeWidth={2}
                             />
                             <Marker
                                 coordinate={{ latitude: targetLat!, longitude: targetLng! }}
                                 title="Service Facility Location"
-                                description={`Staff must be within ${allowedRadius}m · Start up to 100 min early`}
+                                description={`Staff must be within ${allowedRadius}m`}
                             >
-                                <View style={{ backgroundColor: '#EF4444', padding: 8, borderRadius: 20, borderWidth: 2, borderColor: '#fff' }}>
-                                    <MaterialCommunityIcons name="home-city" size={20} color="#fff" />
+                                <View style={styles.marker}>
+                                    <MaterialCommunityIcons name="home-city" size={20} color={colors.onDark} />
                                 </View>
                             </Marker>
                         </MapView>
 
-                        <TouchableOpacity
-                            style={{
-                                position: 'absolute',
-                                bottom: 40,
-                                alignSelf: 'center',
-                                backgroundColor: '#111827',
-                                paddingHorizontal: 20,
-                                paddingVertical: 12,
-                                borderRadius: 30,
-                                flexDirection: 'row',
-                                alignItems: 'center',
-                                shadowColor: '#000',
-                                shadowOffset: { width: 0, height: 4 },
-                                shadowOpacity: 0.3,
-                                shadowRadius: 6,
-                                elevation: 8,
-                                borderWidth: 1,
-                                borderColor: '#374151'
-                            }}
+                        <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="Centre the map on the service location"
+                            style={({ pressed }) => [styles.recenter, pressed && styles.recenterPressed]}
                             onPress={() => {
                                 mapRef.current?.animateToRegion({
                                     latitude: targetLat!,
@@ -493,55 +525,101 @@ export default function TaskDetailScreen() {
                                 }, 1000);
                             }}
                         >
-                            <MaterialCommunityIcons name="target" size={20} color="#3B6BB5" style={{ marginRight: 8 }} />
-                            <Text style={{ color: '#fff', fontSize: 15, fontWeight: '700' }}>Service Location</Text>
-                        </TouchableOpacity>
+                            <MaterialCommunityIcons name="target" size={20} color={colors.brand} />
+                            <AppText variant="calloutStrong">Service location</AppText>
+                        </Pressable>
                     </View>
                 </Modal>
             )}
+
             {/* Agreement Modal */}
-            <Modal visible={showAgreementModal} animationType="slide" transparent presentationStyle="overFullScreen">
-                <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'flex-end' }}>
-                    <View style={{ backgroundColor: '#ffffff', borderTopLeftRadius: 28, borderTopRightRadius: 28, padding: 28, paddingBottom: 48 }}>
-                        <View style={{ alignItems: 'center', marginBottom: 20 }}>
-                            <View style={{ backgroundColor: '#FEF3C7', padding: 14, borderRadius: 50, marginBottom: 12 }}>
-                                <MaterialCommunityIcons name="shield-alert" size={32} color="#D97706" />
-                            </View>
-                            <Text style={{ fontSize: 20, fontWeight: '800', color: '#111827', textAlign: 'center', marginBottom: 6 }}>
-                                Before You Start
-                            </Text>
-                            <Text style={{ fontSize: 13, color: '#6B7280', textAlign: 'center' }}>
-                                Please read and acknowledge the following
-                            </Text>
-                        </View>
-
-                        <View style={{ backgroundColor: '#FFFBEB', borderRadius: 16, padding: 18, borderWidth: 1, borderColor: '#FDE68A', marginBottom: 24 }}>
-                            <Text style={{ fontSize: 15, color: '#92400E', lineHeight: 24, fontWeight: '500' }}>
-                                {SHIFT_AGREEMENT_TEXT}
-                            </Text>
-                        </View>
-
-                        <TouchableOpacity
-                            onPress={() => {
-                                setShowAgreementModal(false);
-                                handleTimerAction('start');
-                            }}
-                            style={{ backgroundColor: '#10B981', paddingVertical: 16, borderRadius: 14, alignItems: 'center', marginBottom: 12, flexDirection: 'row', justifyContent: 'center' }}
-                        >
-                            <MaterialCommunityIcons name="check-circle" size={22} color="#ffffff" style={{ marginRight: 8 }} />
-                            <Text style={{ color: '#ffffff', fontSize: 17, fontWeight: '700' }}>I Agree &amp; Start Shift</Text>
-                        </TouchableOpacity>
-
-                        <TouchableOpacity
-                            onPress={() => setShowAgreementModal(false)}
-                            style={{ paddingVertical: 14, alignItems: 'center' }}
-                        >
-                            <Text style={{ color: '#6B7280', fontSize: 16, fontWeight: '600' }}>Cancel</Text>
-                        </TouchableOpacity>
-                    </View>
+            <Sheet visible={showAgreementModal} onClose={() => setShowAgreementModal(false)}>
+                <View style={styles.agreementIntro}>
+                    <IconTile icon="shield-alert-outline" tint={colors.warning} bg={colors.warningSoft} size={52} />
+                    <AppText variant="heading" align="center">
+                        Before you start
+                    </AppText>
+                    <AppText variant="callout" color="textMuted" align="center">
+                        Please read and acknowledge the following
+                    </AppText>
                 </View>
-            </Modal>
+
+                <View style={styles.agreement}>
+                    <AppText variant="callout" color="warningText" style={styles.instructions}>
+                        {SHIFT_AGREEMENT_TEXT}
+                    </AppText>
+                </View>
+
+                <Button
+                    label="I agree & start shift"
+                    icon="check-circle-outline"
+                    variant="success"
+                    onPress={() => {
+                        setShowAgreementModal(false);
+                        handleTimerAction('start');
+                    }}
+                />
+                <Button label="Cancel" variant="ghost" size="md" onPress={() => setShowAgreementModal(false)} style={styles.cancel} />
+            </Sheet>
 
         </View>
     );
 }
+
+const styles = StyleSheet.create({
+    screen: { flex: 1, backgroundColor: colors.bg },
+    centered: { justifyContent: 'center' },
+    content: { paddingHorizontal: GUTTER, paddingTop: space.sm, paddingBottom: space.xxxl },
+    summary: { gap: space.sm, marginBottom: space.xl },
+    timerCard: {
+        backgroundColor: colors.night,
+        borderRadius: radius.lg,
+        borderWidth: 1,
+        borderColor: colors.nightBorder,
+        padding: space.xl,
+        marginBottom: space.lg,
+        gap: 2,
+    },
+    timerLabel: { color: colors.successBright },
+    group: { paddingVertical: space.xs },
+    block: { marginTop: space.lg, gap: space.md },
+    address: { gap: 2 },
+    phone: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+    mapPreview: { height: 132, borderRadius: radius.md, overflow: 'hidden', backgroundColor: colors.surfaceMuted },
+    more: { flexDirection: 'row', alignItems: 'center', gap: 2, alignSelf: 'flex-start', minHeight: 28 },
+    instructions: { lineHeight: 23 },
+    map: { flex: 1 },
+    marker: {
+        padding: space.sm,
+        borderRadius: radius.pill,
+        borderWidth: 2,
+        borderColor: colors.onDark,
+        backgroundColor: colors.brand,
+    },
+    recenter: {
+        position: 'absolute',
+        bottom: space.huge,
+        alignSelf: 'center',
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: space.sm,
+        minHeight: 46,
+        paddingHorizontal: space.xl,
+        borderRadius: radius.pill,
+        backgroundColor: colors.surface,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: colors.border,
+        ...shadow.raised,
+    },
+    recenterPressed: { backgroundColor: colors.surfaceMuted },
+    agreementIntro: { alignItems: 'center', gap: space.xs, marginBottom: space.lg },
+    agreement: {
+        backgroundColor: colors.warningSoft,
+        borderRadius: radius.md,
+        borderWidth: 1,
+        borderColor: colors.warningBorder,
+        padding: space.lg,
+        marginBottom: space.xl,
+    },
+    cancel: { marginTop: space.xs },
+});

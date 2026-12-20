@@ -11,6 +11,8 @@ function requireEnv(key) {
   return v.trim();
 }
 
+const googleMapsApiKey = requireEnv("GOOGLE_MAPS_API_KEY");
+
 module.exports = {
   name: "PristineHealth",
   slug: "mobileapp",
@@ -19,21 +21,14 @@ module.exports = {
   version: "1.0.0",
   orientation: "portrait",
   userInterfaceStyle: "automatic",
-  newArchEnabled: false,
   icon: "./assets/icon.png",
 
   ios: {
     supportsTablet: true,
     bundleIdentifier: "com.pristinehealth.mobileapp",
-    deploymentTarget: "16.0",
+    // Adds the "Sign in with Apple" entitlement when the iOS project is generated.
+    usesAppleSignIn: true,
     icon: "./assets/icon.png",
-    // Only inject a Google Maps key if explicitly provided.
-    // Without it, react-native-maps falls back to Apple Maps (MapKit) — no key needed.
-    ...(process.env.GOOGLE_MAPS_API_KEY && {
-      config: {
-        googleMapsApiKey: process.env.GOOGLE_MAPS_API_KEY.trim(),
-      },
-    }),
     infoPlist: {
       ITSAppUsesNonExemptEncryption: false,
       NSLocationWhenInUseUsageDescription:
@@ -50,11 +45,6 @@ module.exports = {
       "ACCESS_COARSE_LOCATION",
       "ACCESS_FINE_LOCATION",
     ],
-    config: {
-      googleMaps: {
-        apiKey: requireEnv("GOOGLE_MAPS_API_KEY"),
-      },
-    },
     adaptiveIcon: {
       foregroundImage: "./assets/icon.png",
       backgroundColor: "#ffffff",
@@ -70,6 +60,20 @@ module.exports = {
     "expo-router",
     "expo-secure-store",
     "expo-font",
+    "expo-image",
+    "expo-status-bar",
+    "expo-web-browser",
+    "expo-apple-authentication",
+    // Google Maps on both platforms. react-native-maps ships its own plugin
+    // (Expo's built-in maps setup targets a pod that this version no longer has).
+    // Without a key, iOS falls back to Apple Maps.
+    [
+      "react-native-maps",
+      {
+        iosGoogleMapsApiKey: googleMapsApiKey,
+        androidGoogleMapsApiKey: googleMapsApiKey,
+      },
+    ],
     [
       "expo-splash-screen",
       {

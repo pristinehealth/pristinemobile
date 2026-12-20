@@ -1,11 +1,11 @@
-import {
-    View, Text, TextInput, TouchableOpacity, KeyboardAvoidingView,
-    Platform, ActivityIndicator, Alert, ScrollView, Image
-} from "react-native";
+import { Alert } from "react-native";
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "expo-router";
 import Constants from 'expo-constants';
-import { MaterialCommunityIcons } from '@expo/vector-icons';
+import AuthLayout, { AuthLink } from '../components/AuthLayout';
+import Button from '../components/Button';
+import CodeField from '../components/CodeField';
+import Field from '../components/Field';
 
 const API_BASE_URL = Constants.expoConfig?.extra?.API_BASE_URL || 'http://localhost:3000';
 
@@ -21,8 +21,6 @@ export default function ForgotPasswordScreen() {
     const [otpCode, setOtpCode] = useState("");
     const [newPassword, setNewPassword] = useState("");
     const [confirmPassword, setConfirmPassword] = useState("");
-    const [showPassword, setShowPassword] = useState(false);
-    const [showConfirm, setShowConfirm] = useState(false);
     const [resendCooldown, setResendCooldown] = useState(0);
     const cooldownRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -128,9 +126,9 @@ export default function ForgotPasswordScreen() {
     };
 
     const stepTitles: Record<Step, string> = {
-        EMAIL: 'Reset Your Password',
-        OTP: 'Enter Reset Code',
-        NEW_PASSWORD: 'Set New Password'
+        EMAIL: 'Reset your password',
+        OTP: 'Enter reset code',
+        NEW_PASSWORD: 'Set new password'
     };
 
     const stepSubtitles: Record<Step, string> = {
@@ -140,133 +138,71 @@ export default function ForgotPasswordScreen() {
     };
 
     return (
-        <KeyboardAvoidingView
-            style={{ flex: 1, backgroundColor: '#ffffff' }}
-            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        >
-            <ScrollView
-                contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', padding: 32 }}
-                keyboardShouldPersistTaps="handled"
-            >
-                {/* Logo */}
-                <View style={{ alignItems: 'center', marginBottom: 36 }}>
-                    <Image
-                        source={require('../assets/images/logo.png')}
-                        style={{ width: 160, height: 80, resizeMode: 'contain', marginBottom: 12 }}
+        <AuthLayout title={stepTitles[step]} subtitle={stepSubtitles[step]}>
+            {/* Step: EMAIL */}
+            {step === 'EMAIL' && (
+                <>
+                    <Field
+                        label="Email"
+                        icon="email-outline"
+                        placeholder="you@example.com"
+                        value={email}
+                        onChangeText={setEmail}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        autoComplete="email"
+                        textContentType="emailAddress"
+                        keyboardType="email-address"
+                        editable={!isLoading}
                     />
-                    <Text style={{ fontSize: 22, fontWeight: '800', color: '#111827', marginBottom: 4 }}>
-                        {stepTitles[step]}
-                    </Text>
-                    <Text style={{ fontSize: 14, color: '#6B7280', textAlign: 'center' }}>
-                        {stepSubtitles[step]}
-                    </Text>
-                </View>
+                    <Button label="Send reset code" onPress={handleRequestReset} loading={isLoading} />
+                    <AuthLink label="Back to sign in" onPress={() => router.back()} />
+                </>
+            )}
 
-                {/* Step: EMAIL */}
-                {step === 'EMAIL' && (
-                    <View>
-                        <TextInput
-                            style={{ backgroundColor: '#F3F4F6', paddingHorizontal: 20, paddingVertical: 16, borderRadius: 16, fontSize: 16, color: '#111827', marginBottom: 24, borderWidth: 1, borderColor: '#E5E7EB' }}
-                            placeholder="Email Address"
-                            placeholderTextColor="#9CA3AF"
-                            value={email}
-                            onChangeText={setEmail}
-                            autoCapitalize="none"
-                            keyboardType="email-address"
-                            editable={!isLoading}
-                        />
-                        <TouchableOpacity
-                            onPress={handleRequestReset}
-                            disabled={isLoading}
-                            style={{ backgroundColor: '#3B6BB5', paddingVertical: 18, borderRadius: 16, alignItems: 'center', justifyContent: 'center', elevation: 2, shadowColor: '#3B6BB5', shadowOpacity: 0.3, shadowOffset: { width: 0, height: 4 }, shadowRadius: 8, marginBottom: 16 }}
-                        >
-                            {isLoading ? <ActivityIndicator color="#ffffff" /> : (
-                                <Text style={{ color: '#ffffff', fontSize: 16, fontWeight: '700' }}>Send Reset Code</Text>
-                            )}
-                        </TouchableOpacity>
-                        <TouchableOpacity onPress={() => router.back()} style={{ alignItems: 'center', padding: 8 }}>
-                            <Text style={{ color: '#6B7280', fontSize: 14 }}>← Back to Login</Text>
-                        </TouchableOpacity>
-                    </View>
-                )}
+            {/* Step: OTP */}
+            {step === 'OTP' && (
+                <>
+                    <CodeField value={otpCode} onChangeText={setOtpCode} />
+                    <Button label="Continue" onPress={handleVerifyOtp} />
+                    <AuthLink
+                        label={resendCooldown > 0 ? `Resend code (${resendCooldown}s)` : 'Resend code'}
+                        onPress={handleResend}
+                        disabled={resendCooldown > 0}
+                    />
+                    <AuthLink lead="Wrong email?" label="Go back" onPress={() => setStep('EMAIL')} />
+                </>
+            )}
 
-                {/* Step: OTP */}
-                {step === 'OTP' && (
-                    <View>
-                        <TextInput
-                            style={{ backgroundColor: '#F3F4F6', paddingHorizontal: 20, paddingVertical: 20, borderRadius: 16, fontSize: 28, letterSpacing: 10, textAlign: 'center', color: '#111827', marginBottom: 24, borderWidth: 1, borderColor: '#E5E7EB' }}
-                            placeholder="000000"
-                            placeholderTextColor="#D1D5DB"
-                            value={otpCode}
-                            onChangeText={setOtpCode}
-                            keyboardType="number-pad"
-                            maxLength={6}
-                        />
-                        <TouchableOpacity
-                            onPress={handleVerifyOtp}
-                            style={{ backgroundColor: '#3B6BB5', paddingVertical: 18, borderRadius: 16, alignItems: 'center', justifyContent: 'center', marginBottom: 16 }}
-                        >
-                            <Text style={{ color: '#ffffff', fontSize: 16, fontWeight: '700' }}>Continue</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity onPress={handleResend} disabled={resendCooldown > 0} style={{ alignItems: 'center', padding: 10 }}>
-                            <Text style={{ color: resendCooldown > 0 ? '#9CA3AF' : '#3B6BB5', fontSize: 14, fontWeight: '600' }}>
-                                {resendCooldown > 0 ? `Resend Code (${resendCooldown}s)` : 'Resend Code'}
-                            </Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity onPress={() => setStep('EMAIL')} style={{ alignItems: 'center', padding: 8, marginTop: 4 }}>
-                            <Text style={{ color: '#6B7280', fontSize: 14 }}>← Wrong email? Go back</Text>
-                        </TouchableOpacity>
-                    </View>
-                )}
-
-                {/* Step: NEW_PASSWORD */}
-                {step === 'NEW_PASSWORD' && (
-                    <View>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#F3F4F6', borderRadius: 16, borderWidth: 1, borderColor: '#E5E7EB', paddingHorizontal: 20, marginBottom: 16 }}>
-                            <TextInput
-                                style={{ flex: 1, paddingVertical: 16, fontSize: 16, color: '#111827' }}
-                                placeholder="New Password (min. 8 characters)"
-                                placeholderTextColor="#9CA3AF"
-                                value={newPassword}
-                                onChangeText={setNewPassword}
-                                secureTextEntry={!showPassword}
-                                autoCapitalize="none"
-                                editable={!isLoading}
-                            />
-                            <TouchableOpacity onPress={() => setShowPassword(p => !p)}>
-                                <MaterialCommunityIcons name={showPassword ? "eye-off" : "eye"} size={22} color="#9CA3AF" />
-                            </TouchableOpacity>
-                        </View>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: '#F3F4F6', borderRadius: 16, borderWidth: 1, borderColor: '#E5E7EB', paddingHorizontal: 20, marginBottom: 28 }}>
-                            <TextInput
-                                style={{ flex: 1, paddingVertical: 16, fontSize: 16, color: '#111827' }}
-                                placeholder="Confirm New Password"
-                                placeholderTextColor="#9CA3AF"
-                                value={confirmPassword}
-                                onChangeText={setConfirmPassword}
-                                secureTextEntry={!showConfirm}
-                                autoCapitalize="none"
-                                editable={!isLoading}
-                            />
-                            <TouchableOpacity onPress={() => setShowConfirm(p => !p)}>
-                                <MaterialCommunityIcons name={showConfirm ? "eye-off" : "eye"} size={22} color="#9CA3AF" />
-                            </TouchableOpacity>
-                        </View>
-                        <TouchableOpacity
-                            onPress={handleResetPassword}
-                            disabled={isLoading}
-                            style={{ backgroundColor: '#10B981', paddingVertical: 18, borderRadius: 16, alignItems: 'center', justifyContent: 'center', elevation: 2, shadowColor: '#10B981', shadowOpacity: 0.3, shadowOffset: { width: 0, height: 4 }, shadowRadius: 8, marginBottom: 16 }}
-                        >
-                            {isLoading ? <ActivityIndicator color="#ffffff" /> : (
-                                <Text style={{ color: '#ffffff', fontSize: 16, fontWeight: '700' }}>Save New Password</Text>
-                            )}
-                        </TouchableOpacity>
-                        <TouchableOpacity onPress={() => setStep('OTP')} style={{ alignItems: 'center', padding: 8 }}>
-                            <Text style={{ color: '#6B7280', fontSize: 14 }}>← Back</Text>
-                        </TouchableOpacity>
-                    </View>
-                )}
-            </ScrollView>
-        </KeyboardAvoidingView>
+            {/* Step: NEW_PASSWORD */}
+            {step === 'NEW_PASSWORD' && (
+                <>
+                    <Field
+                        label="New password"
+                        icon="lock-outline"
+                        placeholder="At least 8 characters"
+                        value={newPassword}
+                        onChangeText={setNewPassword}
+                        secure
+                        autoCapitalize="none"
+                        textContentType="newPassword"
+                        editable={!isLoading}
+                    />
+                    <Field
+                        label="Confirm new password"
+                        icon="lock-check-outline"
+                        placeholder="Repeat your new password"
+                        value={confirmPassword}
+                        onChangeText={setConfirmPassword}
+                        secure
+                        autoCapitalize="none"
+                        textContentType="newPassword"
+                        editable={!isLoading}
+                    />
+                    <Button label="Save new password" onPress={handleResetPassword} loading={isLoading} />
+                    <AuthLink label="Back" onPress={() => setStep('OTP')} />
+                </>
+            )}
+        </AuthLayout>
     );
 }
